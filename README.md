@@ -105,6 +105,12 @@ ezcap401p\
 - Windows, .NET Framework 4.x (`%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe`)
 - SDK DLL이 32비트라서 x86으로 빌드해요 (`build.bat`에 들어 있어요).
 
+## 라이선스
+
+[MIT](LICENSE) © 2026 s0ma02
+
+이 저장소의 코드에만 해당해요. 제조사 SDK DLL과 UVC Multi-Tool은 제조사 파일이라 이 라이선스에 포함되지 않아요.
+
 ## 알림
 
 - 비공식 프로그램이에요. 사용으로 생기는 문제는 사용자 책임이에요.
