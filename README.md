@@ -1,117 +1,115 @@
-# Ezcap401p LED control for Korean
+# EZCAP 401P Helper (Korean UI)
 
-ezcap 401P 캡처보드(장치 이름 `ezcap GameDock Extreme Pro`)용 **비공식** 한국어 설정 프로그램이에요.
-ezcap(제조사)과는 관련이 없어요.
+An **unofficial** control app for the ezcap 401P capture card, which Windows lists as `ezcap GameDock Extreme Pro`. It is not affiliated with ezcap.
 
-제조사 프로그램(UVC Multi-Tool)의 기능을 한국어로 옮기고, LED가 계속 켜져 있지 않도록 **자동 꺼짐** 기능을 더했어요.
+The app does what you would normally open the vendor's UVC Multi-Tool for (signal info, audio levels, LED style, HDCP and EDID), with a Korean interface. It also adds one thing the vendor tool can't do: status LEDs that turn themselves off.
 
-## 만든 이유
+> The app's interface is in Korean. This README is in English so more people can find it.
 
-- **LED 메뉴가 동작하지 않아요.** UVC Multi-Tool V3.6.9는 401P의 LED 제어칩을 I2C 주소 `0x0D`에서 찾지만, 실제로는 **버스 3, 주소 `0x3A`** 에 있어요. 그래서 LED 모양을 바꿔도 아무 변화가 없어요.
-- 제조사 프로그램은 메뉴와 안내 일부가 중국어예요.
-- 상태 LED는 HDMI를 기다릴 때도, 연결됐을 때도 계속 켜져 있어요. 상태가 바뀔 때만 잠깐 켜졌다가 꺼지면 좋겠다고 생각했어요.
+## Why this exists
 
-## 기능
+- **The vendor tool's LED menu does nothing on the 401P.** UVC Multi-Tool V3.6.9 sends its LED commands to I2C address `0x0D`, but the 401P's LED controller sits on **bus 3 at `0x3A`**.
+- Parts of the vendor tool are in Chinese.
+- The status LEDs stay lit all the time, whether the card is waiting for HDMI or capturing. I wanted them to light up when something changes and then go dark.
 
-| 탭 | 내용 |
+## Features
+
+| Tab | What it does |
 |---|---|
-| 영상 정보 | 입력 단자, HDMI 케이블, 신호 상태, 해상도, 주사율, 색 형식, 색 깊이, 스캔 방식, HDR, 입력 HDCP, 오디오 샘플레이트 |
-| 오디오 | 마이크 / 라인 입력 / 라인 출력 / HDMI 소리 음량 (0으로 내리면 그 소리가 꺼져요) |
-| LED | HDMI IN · RUN 표시등 모양, **자동 꺼짐** (HDMI 연결 상태가 바뀔 때만 N초 켜기) |
-| 장치 · EDID | 장치 이름 · 시리얼 · 펌웨어 버전, HDCP 켜기/끄기, EDID 프리셋 (기본, 1080p 120/144/165/240Hz, 1440p 120/144Hz), 제조사 프로그램 열기 |
+| 영상 정보 (Video info) | Input port, HDMI cable, signal lock, resolution, refresh rate, color format, bit depth, scan type, HDR, input HDCP, audio sample rate |
+| 오디오 (Audio) | Mic, line in, line out and HDMI volume. Slide a channel to 0 to mute it. |
+| LED | HDMI IN and RUN LED styles, plus **auto-off**: the LEDs light up for a few seconds only when the HDMI state changes |
+| 장치 · EDID (Device · EDID) | Device name, serial and firmware version; HDCP on/off; EDID presets (default, 1080p at 120/144/165/240 Hz, 1440p at 120/144 Hz); a button that opens the vendor tool |
 
-- 트레이에 상주해요. 창을 닫으면 트레이로 숨어요.
-- Windows를 켤 때 트레이로 자동 실행하도록 설정할 수 있어요 (장치 · EDID 탭).
-- **펌웨어 업데이트는 넣지 않았어요.** 잘못되면 장치가 망가질 수 있는 기능이라, 제조사 프로그램을 그대로 써요. "제조사 프로그램 열기" 버튼을 누르면 이 프로그램이 장치 연결을 잠시 놓고 제조사 프로그램을 열어 줘요. 제조사 프로그램을 닫으면 다시 연결해요.
+- Runs in the system tray. Closing the window hides it to the tray.
+- Can start with Windows, straight to the tray (a checkbox on the Device · EDID tab).
+- **No firmware updater.** A bad flash can brick the card, so firmware updates stay with the vendor tool. The "open vendor tool" button releases the device, launches UVC Multi-Tool, and reconnects once you close it.
 
-## 설치
+## Getting started
 
-1. **빌드**: 이 저장소를 받아서 `build.bat`을 실행하면 `ezcap401p.exe`가 만들어져요.
-   Windows 10/11에 기본으로 들어 있는 .NET Framework 4 컴파일러를 써서, 따로 설치할 건 없어요.
-2. **제조사 펌웨어 패키지 준비**: ezcap 401P 펌웨어 압축 파일을 받아 두세요. 안에 `UVC Multi-Tool-V3.6.9-….exe`가 있어요.
-3. **처음 실행**: `ezcap401p.exe`를 실행하면 UVC Multi-Tool exe를 고르라는 창이 떠요.
-   고르면 그 exe 안에 든 장치 제어 DLL 두 개(`RTICE_SDK_x86.dll`, `RTK_IO_x86.dll`)를 꺼내서 `ezcap401p.exe` 옆에 저장해요.
-   - `ezcap401p.exe` 옆에 `vendor` 폴더를 만들고 UVC Multi-Tool exe를 넣어 두면, 묻지 않고 알아서 꺼내요.
-   - 이 DLL들은 제조사 파일이라 저장소에 넣지 않았어요.
+1. **Get the app.** Download `ezcap401p.exe` from [Releases](https://github.com/s0ma02/Ezcap401p_LED_control_forKorean/releases/latest), or [build it yourself](#building).
+2. **Get the vendor firmware package** for the 401P. It contains `UVC Multi-Tool-V3.6.9-….exe`.
+3. **Run `ezcap401p.exe`.** On first launch it asks you to pick that UVC Multi-Tool exe. It copies the two SDK DLLs that are packed inside it (`RTICE_SDK_x86.dll` and `RTK_IO_x86.dll`) into the app's folder. This happens once.
+   - If you put the vendor exe in a `vendor` folder next to `ezcap401p.exe`, the app finds it without asking.
+   - The DLLs belong to the vendor, so they are not in this repository.
 
 ```
 ezcap401p\
 ├─ ezcap401p.exe
-├─ RTICE_SDK_x86.dll     ← 처음 실행할 때 자동으로 생김
-├─ RTK_IO_x86.dll        ← 처음 실행할 때 자동으로 생김
+├─ RTICE_SDK_x86.dll     ← created on first launch
+├─ RTK_IO_x86.dll        ← created on first launch
 └─ vendor\
-   └─ UVC Multi-Tool-V3.6.9-20261123.exe   (선택)
+   └─ UVC Multi-Tool-V3.6.9-20261123.exe   (optional)
 ```
 
-## 사용법
+The release exe isn't code-signed, so Windows SmartScreen may warn you the first time you run it. If you'd rather not run a prebuilt binary, building from source takes a few seconds.
 
-- **열기**: 트레이 아이콘을 더블클릭하거나 `ezcap401p.exe`를 한 번 더 실행해요.
-- **종료**: 트레이 아이콘을 오른쪽 클릭해서 "종료"를 누르거나 `ezcap401p.exe --exit`를 실행해요.
-- **LED 자동 꺼짐**: 프로그램이 실행 중일 때만 동작해요. 자동 꺼짐을 쓰던 중에 프로그램을 끄면 LED는 꺼진 채로 남아요.
-  자동 꺼짐을 끄면 고른 모양이 계속 켜져 있어요 (공장 기본 동작).
-- **제조사 프로그램과 같이 쓰지 마세요.** 두 프로그램이 동시에 장치에 명령을 보내면 응답이 섞일 수 있어요. 제조사 프로그램은 "제조사 프로그램 열기" 버튼으로 여세요.
-- 설정은 exe 옆 `settings.ini`, 기록은 `ezcap401p.log`에 남아요.
+## Usage
 
-실행 인자:
+- **Open the window:** double-click the tray icon, or run `ezcap401p.exe` again.
+- **Quit:** right-click the tray icon and choose 종료 (Exit), or run `ezcap401p.exe --exit`.
+- **LED auto-off works only while the app is running.** If you quit with auto-off on, the LEDs stay off. With auto-off unchecked, the LEDs stay on in the chosen style, as they do out of the box.
+- **Don't run the vendor tool at the same time.** If both programs talk to the card at once, their replies can get mixed up. Open the vendor tool with the button on the Device · EDID tab instead.
+- Settings are saved to `settings.ini` and a log to `ezcap401p.log`, both next to the exe.
 
-| 인자 | 설명 |
+Command-line options:
+
+| Option | Effect |
 |---|---|
-| `--tray` | 창 없이 트레이로 시작 |
-| `--exit` | 실행 중인 프로그램 종료 |
-| `--probe` | 장치 값을 읽기만 해서 `probe.txt`로 저장 (문제 확인용) |
+| `--tray` | Start hidden in the tray |
+| `--exit` | Close the running instance |
+| `--probe` | Read device values without changing anything and save them to `probe.txt` (for troubleshooting) |
 
-## 확인한 환경
+## Tested with
 
-- ezcap 401P, 펌웨어 `2422.02.02.01` (`401P_2422_20261109.img`)
+- ezcap 401P, firmware `2422.02.02.01` (`401P_2422_20261109.img`)
 - UVC Multi-Tool V3.6.9 (2026-11-23)
 - Windows 11
 
-실제 장치로 확인한 것: 영상 정보(제조사 프로그램과 값 일치), 4개 음량 조절, LED 모양 · 자동 꺼짐, 제조사 프로그램 열기 · 다시 연결, DLL 자동 추출.
+Checked on real hardware: video info (matches the vendor tool), all four volume controls, LED styles and auto-off, handing the device to the vendor tool and reconnecting afterwards, and DLL extraction.
 
-**아직 시험하지 않은 것**: HDCP 켜기/끄기, EDID 바꾸기. 제조사 프로그램과 같은 함수를 같은 방식으로 부르게 만들었지만, 실제로 값을 바꿔 보지는 않았어요. EDID는 바꾸기 전에 그 프리셋이 정상인지(헤더와 체크섬) 한 번 더 확인해요.
+**Not tested yet: the HDCP toggle and EDID switching.** They call the same SDK functions the same way the vendor tool does, but nobody has flipped them on a real card yet. Before switching EDID, the app re-checks the preset's header and checksum.
 
-## 기술 메모
+## Technical notes
 
-제조사 툴(V3.6.9)이 SDK를 부르는 방식을 분석해서 그대로 따라 했어요.
+Everything below comes from studying how UVC Multi-Tool V3.6.9 calls the vendor SDK.
 
-**LED 제어칩** (I2C 버스 3, 7비트 주소 `0x3A`)
+**LED controller** (I2C bus 3, 7-bit address `0x3A`)
 
-| 레지스터 | 뜻 | 값 |
+| Register | Meaning | Values |
 |---|---|---|
-| `0x03` | HDMI IN 표시등 | 0 꺼짐, 1 초록 숨쉬기, 2 파랑 숨쉬기 (공장값 2) |
-| `0x04` | RUN 표시등 | 0 꺼짐, 1 흐르는 불빛, 2 무지개, 3 파랑 숨쉬기, 4 초록 숨쉬기, 5 파랑 깜빡임, 6 초록 깜빡임 (공장값 2) |
-| `0x30` | 칩 ID | 1 또는 2 (이 장치는 2) |
+| `0x03` | HDMI IN LED | 0 off, 1 green breathing, 2 blue breathing (factory: 2) |
+| `0x04` | RUN LED | 0 off, 1 flowing, 2 rainbow, 3 blue breathing, 4 green breathing, 5 blue blinking, 6 green blinking (factory: 2) |
+| `0x30` | Controller ID | 1 or 2 (2 on the card I tested) |
 
-- 읽기: `AT_System_Get_ExternalMCU_cmd(3, 0x3A, 1, {reg}, 1, out)`
-- 쓰기: `AT_System_Send_ExternalMCU_cmd(3, 0x3A, 5, {reg, value, 0, 0, 0})`
-- 값은 전원을 꺼도 유지돼요.
+- Read: `AT_System_Get_ExternalMCU_cmd(3, 0x3A, 1, {reg}, 1, out)`
+- Write: `AT_System_Send_ExternalMCU_cmd(3, 0x3A, 5, {reg, value, 0, 0, 0})`
+- The values survive a power cycle.
 
-**음량** (슬라이더 값 → SDK 값, 0은 꺼짐)
+**Audio** (slider value `v` → SDK call; 0 means muted)
 
-| 채널 | 범위 | SDK 호출 |
+| Channel | Range | SDK call |
 |---|---|---|
-| 마이크 | 0–47 | 믹서 bit0 + `AT_Audio_Set_ADC_VolumeGain(v - 17)` |
-| 라인 입력 | 0–31 | 믹서 bit1 + I2C 버스 0, 주소 `0x1B`, 레지스터 `0x0F` ← `31 - v` (좌우 같은 값) |
-| 라인 출력 | 0–62 | `AT_Audio_Set_DACHP_Mute` + `AT_Audio_Set_HPOUTgain(v - 50)` |
-| HDMI 소리 | 0–103 | 믹서 bit2 + `AT_Audio_Set_HdmiDPRX_VolumeGain(v - 73)` |
+| Mic | 0–47 | mixer bit 0 + `AT_Audio_Set_ADC_VolumeGain(v - 17)` |
+| Line in | 0–31 | mixer bit 1 + I2C bus 0, address `0x1B`, register `0x0F` ← `31 - v` (same value for both channels) |
+| Line out | 0–62 | `AT_Audio_Set_DACHP_Mute` + `AT_Audio_Set_HPOUTgain(v - 50)` |
+| HDMI | 0–103 | mixer bit 2 + `AT_Audio_Set_HdmiDPRX_VolumeGain(v - 73)` |
 
-믹서는 `AT_Audio_Get/Set_UacOut2_MixerSource`예요.
+The mixer is `AT_Audio_Get/Set_UacOut2_MixerSource`.
 
-**EDID**: `AT_EDID_Flash_Get_Default_table` / `AT_EDID_Flash_Set_Default_table(번호)`로 장치에 저장된 프리셋 중 하나를 골라요.
-번호 0 기본, 1 1080p120, 2 1440p120, 3 1080p144, 4 1440p144, 5 1080p165, 6 1080p240.
+**EDID:** the card stores several presets in flash. `AT_EDID_Flash_Get_Default_table` and `AT_EDID_Flash_Set_Default_table(index)` read and pick the active one: 0 default, 1 1080p120, 2 1440p120, 3 1080p144, 4 1440p144, 5 1080p165, 6 1080p240.
 
-## 빌드 요구 사항
+## Building
 
-- Windows, .NET Framework 4.x (`%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe`)
-- SDK DLL이 32비트라서 x86으로 빌드해요 (`build.bat`에 들어 있어요).
+- Windows with .NET Framework 4.x, which ships with Windows 10 and 11. The build uses its C# compiler (`%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe`), so there is nothing to install.
+- Run `build.bat`. It builds for x86 because the SDK DLLs are 32-bit.
 
-## 라이선스
+## License
 
 [MIT](LICENSE) © 2026 s0ma02
 
-이 저장소의 코드에만 해당해요. 제조사 SDK DLL과 UVC Multi-Tool은 제조사 파일이라 이 라이선스에 포함되지 않아요.
+The license covers the code in this repository only. The vendor's SDK DLLs and UVC Multi-Tool are not included and not covered by it.
 
-## 알림
+## Disclaimer
 
-- 비공식 프로그램이에요. 사용으로 생기는 문제는 사용자 책임이에요.
-- "ezcap"은 해당 회사의 상표예요.
+This is an unofficial tool; use it at your own risk. "ezcap" is a trademark of its owner.

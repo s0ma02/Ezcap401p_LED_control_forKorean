@@ -20,11 +20,20 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
+
+[assembly: AssemblyTitle("EZCAP 401P Helper")]
+[assembly: AssemblyDescription("Unofficial Korean control app for the ezcap 401P capture card")]
+[assembly: AssemblyProduct("EZCAP 401P Helper")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 s0ma02 (MIT License)")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0")]
 
 static class Log {
     static string path;
@@ -1598,7 +1607,7 @@ static class Program {
             EventWaitHandle old;
             if (EventWaitHandle.TryOpenExisting("Local\\ezcap_led_stop", out old)) { old.Set(); old.Dispose(); delay = 2500; Log.W("예전 ezcap_led 감시를 멈춤"); }
 
-            Log.W("시작" + (tray ? " (트레이)" : ""));
+            Log.W("시작 v" + Application.ProductVersion + (tray ? " (트레이)" : ""));
             MainForm f = new MainForm(dir, cfg, tray);
             IntPtr h = f.Handle;   // 숨긴 채 시작해도 창 핸들은 만들어 둬요
             f.StartWorker(delay);
