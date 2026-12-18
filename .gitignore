@@ -1,0 +1,13 @@
+# build output
+*.exe
+*.pdb
+
+# vendor files (extracted from the manufacturer's tool, not redistributed)
+*.dll
+*.img
+vendor/
+
+# runtime files
+*.log
+settings.ini
+probe.txt
