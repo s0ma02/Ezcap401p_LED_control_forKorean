@@ -31,9 +31,9 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Unofficial Korean control app for the ezcap 401P capture card")]
 [assembly: AssemblyProduct("EZCAP 401P Helper")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 s0ma02 (MIT License)")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 static class Log {
     static string path;
@@ -512,10 +512,21 @@ static class Edid {
     }
 }
 
+// ---------------------------------------------------------------- LED 설정
+// 배열 번호는 HDMI 상태예요: 0 = 신호 없음, 1 = 신호 있음
+class LedConfig {
+    public const int NoSignal = 0, Signal = 1;
+    public bool Auto;
+    public int[] Hdmi = new int[2], Run = new int[2], Sec = new int[2];
+}
+
 // ---------------------------------------------------------------- 설정 파일
 class Settings {
+    public const int MaxLedSeconds = 3600;
     public bool LedAuto = true;
-    public int LedSeconds = 5, ModeHdmi = 2, ModeRun = 2;
+    // 두 상태 모두 공장 기본 모양(2, 2). 장치가 신호 없음이면 RUN을 하얗게 깜빡이고, 있으면 무지개로 보여 줘요.
+    // 신호 없을 때는 2분, 신호 있을 때는 5초 켜 둬요.
+    public int[] LedHdmi = { 2, 2 }, LedRun = { 2, 2 }, LedSec = { 120, 5 };
     public bool CloseToTray = true, AutoRefresh = true, TrayTipShown = false;
     public string VendorTool = "";
     string path;
@@ -532,9 +543,13 @@ class Settings {
                 bool isNum = int.TryParse(v, out n);
                 switch (k) {
                     case "ledAuto": s.LedAuto = v == "1"; break;
-                    case "ledSeconds": if (isNum && n >= 1 && n <= 600) s.LedSeconds = n; break;
-                    case "ledModeHdmi": if (isNum && n >= 0 && n <= 2) s.ModeHdmi = n; break;
-                    case "ledModeRun": if (isNum && n >= 0 && n <= 6) s.ModeRun = n; break;
+                    // 예전 버전의 키(ledSeconds, ledModeHdmi, ledModeRun)는 "신호 있을 때" 설정으로 그대로 읽어요.
+                    case "ledSeconds": if (isNum && n >= 1 && n <= MaxLedSeconds) s.LedSec[1] = n; break;
+                    case "ledModeHdmi": if (isNum && n >= 0 && n <= 2) s.LedHdmi[1] = n; break;
+                    case "ledModeRun": if (isNum && n >= 0 && n <= 6) s.LedRun[1] = n; break;
+                    case "ledNoSignalSeconds": if (isNum && n >= 1 && n <= MaxLedSeconds) s.LedSec[0] = n; break;
+                    case "ledNoSignalModeHdmi": if (isNum && n >= 0 && n <= 2) s.LedHdmi[0] = n; break;
+                    case "ledNoSignalModeRun": if (isNum && n >= 0 && n <= 6) s.LedRun[0] = n; break;
                     case "closeToTray": s.CloseToTray = v == "1"; break;
                     case "autoRefresh": s.AutoRefresh = v == "1"; break;
                     case "trayTipShown": s.TrayTipShown = v == "1"; break;
@@ -549,15 +564,22 @@ class Settings {
         try {
             File.WriteAllLines(path, new string[] {
                 "ledAuto=" + (LedAuto ? 1 : 0),
-                "ledSeconds=" + LedSeconds,
-                "ledModeHdmi=" + ModeHdmi,
-                "ledModeRun=" + ModeRun,
+                "ledSeconds=" + LedSec[1],
+                "ledModeHdmi=" + LedHdmi[1],
+                "ledModeRun=" + LedRun[1],
+                "ledNoSignalSeconds=" + LedSec[0],
+                "ledNoSignalModeHdmi=" + LedHdmi[0],
+                "ledNoSignalModeRun=" + LedRun[0],
                 "closeToTray=" + (CloseToTray ? 1 : 0),
                 "autoRefresh=" + (AutoRefresh ? 1 : 0),
                 "trayTipShown=" + (TrayTipShown ? 1 : 0),
                 "vendorTool=" + VendorTool,
             }, Encoding.UTF8);
         } catch (Exception e) { Log.W("설정 저장 실패: " + e.Message); }
+    }
+
+    public LedConfig Led() {
+        return new LedConfig { Auto = LedAuto, Hdmi = (int[])LedHdmi.Clone(), Run = (int[])LedRun.Clone(), Sec = (int[])LedSec.Clone() };
     }
 }
 
@@ -577,8 +599,8 @@ class Worker {
     public Action<bool, DateTime> LedChanged;        // 켜짐 여부, 꺼질 시각(없으면 MaxValue)
 
     readonly object setLock = new object();
-    bool ledAuto;
-    int ledSec, modeHdmi, modeRun;
+    LedConfig led = new LedConfig();
+    public const int PreviewSeconds = 10;   // 설정을 바꿨을 때 미리 보여 주는 최대 시간
 
     bool ledOn;
     DateTime offAt = DateTime.MaxValue;
@@ -618,18 +640,34 @@ class Worker {
     }
     public void Resume() { paused = false; wake.Set(); }
 
-    public void SetLed(bool auto, int sec, int mh, int mr, bool apply) {
-        lock (setLock) { ledAuto = auto; ledSec = sec; modeHdmi = mh; modeRun = mr; }
-        if (apply) Post(ApplyLedSettings);
+    public const int StoreOnly = -2, ApplyCurrent = -1;
+    // previewState: 바꾼 설정이 어느 상태 것인지(0 신호 없음, 1 신호 있음).
+    //   지금 HDMI 상태와 같을 때만 그 모양을 잠깐 보여 줘요. 장치가 같은 모양도 상태에 따라 다르게
+    //   보여 주기 때문에, 다른 상태의 모양을 지금 켜면 실제와 다르게 보여요.
+    //   ApplyCurrent: 지금 HDMI 상태에 맞게 다시 적용 / StoreOnly: 저장만
+    public void SetLed(LedConfig c, int previewState) {
+        lock (setLock) led = c;
+        if (previewState == StoreOnly) return;
+        Post(delegate () {
+            LedConfig cur = GetLed();
+            int st = CurState();
+            if (!cur.Auto) LedApply(true, st);
+            else if (previewState < 0) ShowLed(st, cur.Sec[st]);
+            else if (previewState == st) ShowLed(st, Math.Min(PreviewSeconds, cur.Sec[st]));
+        });
     }
-    void GetLed(out bool auto, out int sec, out int mh, out int mr) {
-        lock (setLock) { auto = ledAuto; sec = ledSec; mh = modeHdmi; mr = modeRun; }
+    LedConfig GetLed() {
+        lock (setLock) return led;
+    }
+    int CurState() {
+        if (lastState >= 0) return lastState;
+        return lastStable == 1 ? LedConfig.Signal : LedConfig.NoSignal;
     }
     public void ShowLedNow() {
         Post(delegate () {
-            bool auto; int sec, mh, mr;
-            GetLed(out auto, out sec, out mh, out mr);
-            if (auto) ShowLed(); else LedApply(true);
+            LedConfig c = GetLed();
+            int st = CurState();
+            if (c.Auto) ShowLed(st, c.Sec[st]); else LedApply(true, st);
         });
     }
 
@@ -681,9 +719,7 @@ class Worker {
         }
         try {
             if (Connected) {
-                bool auto; int sec, mh, mr;
-                GetLed(out auto, out sec, out mh, out mr);
-                if (auto && ledOn) LedApply(false);
+                if (GetLed().Auto && ledOn) LedApply(false, 0);
                 Dev.Close();
                 Connected = false;
             }
@@ -702,9 +738,7 @@ class Worker {
 
     void Disconnect(string msg, bool ledOff) {
         try {
-            bool auto; int sec, mh, mr;
-            GetLed(out auto, out sec, out mh, out mr);
-            if (ledOff && auto && ledOn) LedApply(false);
+            if (ledOff && GetLed().Auto && ledOn) LedApply(false, 0);
         } catch { }
         Dev.Close();
         Connected = false;
@@ -730,57 +764,51 @@ class Worker {
             int c = cable, s = st;
             UI(delegate () { if (SignalChanged != null) SignalChanged(c, s); });
         }
-        bool auto; int sec, mh, mr;
-        GetLed(out auto, out sec, out mh, out mr);
-        if (!auto) { lastState = st; pending = -1; return; }
+        bool changed = false;
         if (lastState < 0) {
             lastState = st;                 // 연결 직후 한 번 현재 상태를 보여 줌
-            Log.W("HDMI " + (st == 1 ? "신호 있음" : "신호 없음") + " (cable=" + cable + ")");
-            ShowLed();
+            changed = true;
         } else if (st != lastState) {
             if (st == pending) pendingCount++; else { pending = st; pendingCount = 1; }
             if (pendingCount >= 2) {        // 2초보다 짧은 깜빡임은 무시
                 lastState = st; pending = -1;
-                Log.W("HDMI " + (st == 1 ? "신호 있음" : "신호 없음") + " (cable=" + cable + ")");
-                ShowLed();
+                changed = true;
             }
         } else {
             pending = -1;
         }
-        if (ledOn && DateTime.Now >= offAt) {
-            if (LedApply(false)) offAt = DateTime.MaxValue;
+        LedConfig cfg = GetLed();
+        if (changed) {
+            Log.W("HDMI " + (st == 1 ? "신호 있음" : "신호 없음") + " (cable=" + cable + ")");
+            // 자동 꺼짐: 그 상태의 모양으로 정해 둔 시간만큼 켬 / 자동 꺼짐 끔: 그 상태의 모양을 계속 켜 둠
+            if (cfg.Auto) ShowLed(st, cfg.Sec[st]); else LedApply(true, st);
+        }
+        if (cfg.Auto && ledOn && DateTime.Now >= offAt) {
+            if (LedApply(false, st)) offAt = DateTime.MaxValue;
         }
     }
 
-    void ApplyLedSettings() {
-        bool auto; int sec, mh, mr;
-        GetLed(out auto, out sec, out mh, out mr);
-        if (auto) ShowLed();
-        else LedApply(true);
-    }
-
-    void ShowLed() {
-        bool auto; int sec, mh, mr;
-        GetLed(out auto, out sec, out mh, out mr);
-        if (LedApply(true)) {
-            offAt = DateTime.Now.AddSeconds(sec);
+    // state 상태의 모양으로 켜고 seconds초 뒤에 꺼지게 해요.
+    void ShowLed(int state, int seconds) {
+        if (LedApply(true, state)) {
+            offAt = ledOn ? DateTime.Now.AddSeconds(seconds) : DateTime.MaxValue;
+            bool lit = ledOn;
             DateTime t = offAt;
-            UI(delegate () { if (LedChanged != null) LedChanged(true, t); });
+            UI(delegate () { if (LedChanged != null) LedChanged(lit, t); });
         }
     }
 
-    bool LedApply(bool on) {
+    bool LedApply(bool on, int state) {
         if (!Dev.LedOk) return false;
-        bool auto; int sec, mh, mr;
-        GetLed(out auto, out sec, out mh, out mr);
-        int a = on ? mh : 0, b = on ? mr : 0;
+        LedConfig c = GetLed();
+        int a = on ? c.Hdmi[state] : 0, b = on ? c.Run[state] : 0;
         bool ok1 = Dev.LedSet(3, a);
         bool ok2 = Dev.LedSet(4, b);
         bool ok = ok1 && ok2;
         Log.W("LED " + (on ? "켜기" : "끄기") + " (HDMI IN=" + a + ", RUN=" + b + ")" + (ok ? "" : " 실패"));
         if (ok) {
             ledOn = on && (a != 0 || b != 0);
-            if (!on || !auto) offAt = DateTime.MaxValue;
+            if (!on || !c.Auto) offAt = DateTime.MaxValue;
             bool lit = ledOn;
             DateTime t = offAt;
             UI(delegate () { if (LedChanged != null) LedChanged(lit, t); });
@@ -807,9 +835,10 @@ class MainForm : Form {
     Label audioMsg;
     int[] audioPending = { -1, -1, -1, -1 };
     System.Windows.Forms.Timer audioTimer, refreshTimer, ledTimer;
-    ComboBox cbHdmi, cbRun, cbEdid;
+    ComboBox cbEdid;
+    ComboBox[] cbHdmi = new ComboBox[2], cbRun = new ComboBox[2];   // 0 = 신호 없을 때, 1 = 신호 있을 때
+    NumericUpDown[] numSec = new NumericUpDown[2];
     CheckBox chkLedAuto, chkTray, chkAutostart;
-    NumericUpDown numSec;
     Label ledState, lblName, lblSerial, lblFw, lblUsb, lblHdcp, lblEdidCur, edidMsg;
     Button btnHdcp, btnEdid;
     bool ledLit;
@@ -819,8 +848,13 @@ class MainForm : Form {
     NotifyIcon tray;
     Icon appIcon;
 
-    static readonly string[] HdmiModes = { "꺼짐", "초록 숨쉬기", "파랑 숨쉬기" };
-    static readonly string[] RunModes = { "꺼짐", "흐르는 불빛", "무지개", "파랑 숨쉬기", "초록 숨쉬기", "파랑 깜빡임", "초록 깜빡임" };
+    static readonly string[] HdmiModes = { "꺼짐", "초록 숨쉬기", "파랑 숨쉬기 (공장 기본)" };
+    // RUN 2번(공장 기본)은 장치가 HDMI 상태에 따라 다르게 보여 줘요: 신호 없음 = 하얀 깜빡임, 신호 있음 = 무지개
+    static string[] RunModes(int state) {
+        return new string[] { "꺼짐", "흐르는 불빛",
+            state == LedConfig.Signal ? "무지개 (공장 기본)" : "하얀 깜빡임 (공장 기본)",
+            "파랑 숨쉬기", "초록 숨쉬기", "파랑 깜빡임", "초록 깜빡임" };
+    }
     static readonly string[] AudioNames = { "마이크", "라인 입력", "라인 출력", "HDMI 소리" };
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "EZCAP401P_Helper";
@@ -847,7 +881,7 @@ class MainForm : Form {
         worker.ConnectionChanged = OnConnection;
         worker.SignalChanged = OnSignal;
         worker.LedChanged = OnLedChanged;
-        worker.SetLed(cfg.LedAuto, cfg.LedSeconds, cfg.ModeHdmi, cfg.ModeRun, false);
+        worker.SetLed(cfg.Led(), Worker.StoreOnly);
 
         BuildUi();
         BuildTray();
@@ -893,10 +927,14 @@ class MainForm : Form {
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         return t;
     }
+    // 스크롤은 바깥 Panel이 맡고, 안쪽 표는 내용 높이만큼만 커져요.
+    // (표 자체에 AutoScroll을 켜면 마지막 줄이 늘어난 높이 때문에 필요 없는 스크롤바가 남을 수 있어요)
     TableLayoutPanel Page(TabPage tp) {
-        TableLayoutPanel t = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(S(10), S(4), S(10), S(10)) };
+        Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        TableLayoutPanel t = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(S(10), S(4), S(10), S(10)) };
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        tp.Controls.Add(t);
+        scroll.Controls.Add(t);
+        tp.Controls.Add(scroll);
         return t;
     }
     void Add(TableLayoutPanel page, Control c) {
@@ -966,36 +1004,42 @@ class MainForm : Form {
         audioMsg = Note("");
         Add(p, Row(Btn("장치에서 다시 읽기", delegate { RequestAudio(); }), audioMsg));
 
-        // LED
+        // LED (신호 있을 때를 먼저 보여 줘요)
         p = Page(tabLed);
-        Add(p, Header("LED 모양"));
-        g = Grid(2);
-        cbHdmi = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
-        cbHdmi.Items.AddRange(HdmiModes);
-        cbRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
-        cbRun.Items.AddRange(RunModes);
-        cbHdmi.SelectedIndex = cfg.ModeHdmi;
-        cbRun.SelectedIndex = cfg.ModeRun;
-        Label l1 = L("HDMI IN 표시등"); l1.Anchor = AnchorStyles.Left;
-        Label l2 = L("RUN 표시등"); l2.Anchor = AnchorStyles.Left;
-        g.Controls.Add(l1, 0, 0); g.Controls.Add(cbHdmi, 1, 0);
-        g.Controls.Add(l2, 0, 1); g.Controls.Add(cbRun, 1, 1);
-        Add(p, g);
+        foreach (int st in new int[] { LedConfig.Signal, LedConfig.NoSignal }) {
+            Add(p, Header(st == LedConfig.Signal ? "HDMI 신호가 있을 때" : "HDMI 신호가 없을 때"));
+            g = Grid(2);
+            cbHdmi[st] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
+            cbHdmi[st].Items.AddRange(HdmiModes);
+            cbHdmi[st].SelectedIndex = cfg.LedHdmi[st];
+            cbRun[st] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
+            cbRun[st].Items.AddRange(RunModes(st));
+            cbRun[st].SelectedIndex = cfg.LedRun[st];
+            numSec[st] = new NumericUpDown { Minimum = 1, Maximum = Settings.MaxLedSeconds, Value = cfg.LedSec[st], Width = S(80) };
+            Label l1 = L("HDMI IN 표시등"); l1.Anchor = AnchorStyles.Left;
+            Label l2 = L("RUN 표시등"); l2.Anchor = AnchorStyles.Left;
+            Label l3 = L("켜 두는 시간"); l3.Anchor = AnchorStyles.Left;
+            Label l4 = L("초"); l4.Anchor = AnchorStyles.Left;
+            g.Controls.Add(l1, 0, 0); g.Controls.Add(cbHdmi[st], 1, 0);
+            g.Controls.Add(l2, 0, 1); g.Controls.Add(cbRun[st], 1, 1);
+            g.Controls.Add(l3, 0, 2); g.Controls.Add(Row(numSec[st], l4), 1, 2);
+            Add(p, g);
+            int s = st;
+            cbHdmi[st].SelectedIndexChanged += delegate { OnLedSettings(s); };
+            cbRun[st].SelectedIndexChanged += delegate { OnLedSettings(s); };
+            numSec[st].ValueChanged += delegate { OnLedSettings(s); };
+        }
         Add(p, Header("자동 꺼짐"));
-        chkLedAuto = new CheckBox { Text = "HDMI 연결 상태가 바뀔 때만 잠깐 켜기", AutoSize = true, Checked = cfg.LedAuto, Margin = new Padding(S(3), S(4), S(3), S(4)) };
-        numSec = new NumericUpDown { Minimum = 1, Maximum = 600, Value = cfg.LedSeconds, Width = S(70) };
-        Label secLbl = L("초 동안 켜 두기"); secLbl.Anchor = AnchorStyles.Left;
-        Label secPre = L("켜진 뒤"); secPre.Anchor = AnchorStyles.Left;
+        chkLedAuto = new CheckBox { Text = "HDMI 상태가 바뀔 때만 켜고, 켜 두는 시간이 지나면 끄기", AutoSize = true, Checked = cfg.LedAuto, Margin = new Padding(S(3), S(4), S(3), S(4)) };
         Add(p, chkLedAuto);
-        FlowLayoutPanel secRow = Row(secPre, numSec, secLbl);
-        Add(p, secRow);
         ledState = L("현재 LED: -");
         Add(p, Row(Btn("지금 켜 보기", delegate { worker.ShowLedNow(); }), ledState));
-        Add(p, Note("자동 꺼짐을 켜 두면, 이 프로그램이 실행 중일 때 HDMI를 꽂거나 뺄 때마다\n위 모양으로 잠깐 켜졌다가 꺼져요.\n자동 꺼짐을 끄면 위 모양이 계속 켜져 있어요(공장 기본 동작).\n자동 꺼짐을 쓰던 중에 프로그램을 끄면 LED는 꺼진 채로 남아요."));
-        cbHdmi.SelectedIndexChanged += delegate { OnLedSettings(); };
-        cbRun.SelectedIndexChanged += delegate { OnLedSettings(); };
-        chkLedAuto.CheckedChanged += delegate { OnLedSettings(); };
-        numSec.ValueChanged += delegate { OnLedSettings(); };
+        Add(p, Note("자동 꺼짐을 켜 두면 HDMI 신호가 생기거나 끊길 때마다 그 상태의 모양으로 켜 두는 시간만큼 켜졌다가 꺼져요. 끄면 지금 상태에 맞는 모양이 계속 켜져 있어요.\n" +
+            "케이블이 꽂혀 있어도 기기가 꺼져 있거나 화면을 보내지 않으면 '신호 없음'이에요.\n" +
+            "같은 모양도 장치가 HDMI 상태에 따라 다르게 보여 줘요. 그래서 지금 HDMI 상태 쪽 설정을 바꿀 때만 잠깐(최대 " + Worker.PreviewSeconds + "초) 켜서 보여 줘요.\n" +
+            "LED 자동 제어는 이 프로그램이 실행 중일 때만 동작해요. 자동 꺼짐을 쓰던 중에 프로그램을 끄면 LED는 꺼진 채로 남아요."));
+        chkLedAuto.CheckedChanged += delegate { OnLedSettings(Worker.ApplyCurrent); };
+        UpdateLedEnabled();
 
         // 장치 · EDID
         p = Page(tabDevice);
@@ -1114,7 +1158,6 @@ class MainForm : Form {
             RequestDeviceInfo();
             RequestAudio();
             RequestVideo();
-            if (!cfg.LedAuto) RequestLedModes();
         } else {
             SetStatus(false, string.IsNullOrEmpty(msg) ? "장치를 찾는 중…" : msg);
             foreach (TrackBar t in sliders) t.Enabled = false;
@@ -1237,33 +1280,22 @@ class MainForm : Form {
     }
 
     // ---------------- LED
-    void OnLedSettings() {
+    // changedState: 바꾼 설정이 속한 HDMI 상태, 자동 꺼짐 체크를 바꿨으면 Worker.ApplyCurrent
+    void OnLedSettings(int changedState) {
         if (suppress) return;
-        cfg.ModeHdmi = Math.Max(0, cbHdmi.SelectedIndex);
-        cfg.ModeRun = Math.Max(0, cbRun.SelectedIndex);
+        for (int st = 0; st < 2; st++) {
+            cfg.LedHdmi[st] = Math.Max(0, cbHdmi[st].SelectedIndex);
+            cfg.LedRun[st] = Math.Max(0, cbRun[st].SelectedIndex);
+            cfg.LedSec[st] = (int)numSec[st].Value;
+        }
         cfg.LedAuto = chkLedAuto.Checked;
-        cfg.LedSeconds = (int)numSec.Value;
         cfg.Save();
-        worker.SetLed(cfg.LedAuto, cfg.LedSeconds, cfg.ModeHdmi, cfg.ModeRun, true);
+        UpdateLedEnabled();
+        worker.SetLed(cfg.Led(), changedState);
     }
 
-    void RequestLedModes() {
-        worker.Post(delegate () {
-            if (!Dev.LedOk) return;
-            int a = Dev.LedRead(3), b = Dev.LedRead(4);
-            BeginInvoke(new Action(delegate {
-                if (a < 0 || a > 2 || b < 0 || b > 6) return;
-                suppress = true;
-                cbHdmi.SelectedIndex = a;
-                cbRun.SelectedIndex = b;
-                suppress = false;
-                cfg.ModeHdmi = a; cfg.ModeRun = b; cfg.Save();
-                worker.SetLed(cfg.LedAuto, cfg.LedSeconds, a, b, false);
-                ledLit = a != 0 || b != 0;
-                ledOffAt = DateTime.MaxValue;
-                UpdateLedLabel();
-            }));
-        });
+    void UpdateLedEnabled() {
+        foreach (NumericUpDown n in numSec) n.Enabled = chkLedAuto.Checked;
     }
 
     void OnLedChanged(bool lit, DateTime offAt) {

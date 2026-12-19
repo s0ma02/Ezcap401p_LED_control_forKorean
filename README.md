@@ -18,7 +18,7 @@ The app does what you would normally open the vendor's UVC Multi-Tool for (signa
 |---|---|
 | 영상 정보 (Video info) | Input port, HDMI cable, signal lock, resolution, refresh rate, color format, bit depth, scan type, HDR, input HDCP, audio sample rate |
 | 오디오 (Audio) | Mic, line in, line out and HDMI volume. Slide a channel to 0 to mute it. |
-| LED | HDMI IN and RUN LED styles, plus **auto-off**: the LEDs light up for a few seconds only when the HDMI state changes |
+| LED | HDMI IN and RUN LED styles and an on-time, set separately for when there is an HDMI signal and when there isn't, plus **auto-off**: the LEDs light up only when the HDMI state changes, then go dark once that state's on-time runs out |
 | 장치 · EDID (Device · EDID) | Device name, serial and firmware version; HDCP on/off; EDID presets (default, 1080p at 120/144/165/240 Hz, 1440p at 120/144 Hz); a button that opens the vendor tool |
 
 - Runs in the system tray. Closing the window hides it to the tray.
@@ -48,7 +48,9 @@ The release exe isn't code-signed, so Windows SmartScreen may warn you the first
 
 - **Open the window:** double-click the tray icon, or run `ezcap401p.exe` again.
 - **Quit:** right-click the tray icon and choose 종료 (Exit), or run `ezcap401p.exe --exit`.
-- **LED auto-off works only while the app is running.** If you quit with auto-off on, the LEDs stay off. With auto-off unchecked, the LEDs stay on in the chosen style, as they do out of the box.
+- **LED auto-off works only while the app is running.** If you quit with auto-off on, the LEDs stay off. With auto-off unchecked, the LEDs stay on in the style for the current HDMI state.
+- **Out of the box:** both states use the factory style, so with no HDMI signal the RUN LED blinks white for 2 minutes, and when a signal arrives it shows rainbow for 5 seconds. "No signal" also covers a plugged-in cable whose source is off or not sending a picture.
+- **The same style can look different with and without a signal**, because the card decides how to draw it from the HDMI state. That's why changing a setting previews it only when it belongs to the current HDMI state.
 - **Don't run the vendor tool at the same time.** If both programs talk to the card at once, their replies can get mixed up. Open the vendor tool with the button on the Device · EDID tab instead.
 - Settings are saved to `settings.ini` and a log to `ezcap401p.log`, both next to the exe.
 
@@ -79,8 +81,10 @@ Everything below comes from studying how UVC Multi-Tool V3.6.9 calls the vendor 
 | Register | Meaning | Values |
 |---|---|---|
 | `0x03` | HDMI IN LED | 0 off, 1 green breathing, 2 blue breathing (factory: 2) |
-| `0x04` | RUN LED | 0 off, 1 flowing, 2 rainbow, 3 blue breathing, 4 green breathing, 5 blue blinking, 6 green blinking (factory: 2) |
+| `0x04` | RUN LED | 0 off, 1 flowing, 2 factory style, 3 blue breathing, 4 green breathing, 5 blue blinking, 6 green blinking (factory: 2) |
 | `0x30` | Controller ID | 1 or 2 (2 on the card I tested) |
+
+- The controller draws a value according to the HDMI state. RUN value 2 blinks white with no signal and shows rainbow with a signal. The other names are the vendor tool's menu labels and haven't been checked in both states.
 
 - Read: `AT_System_Get_ExternalMCU_cmd(3, 0x3A, 1, {reg}, 1, out)`
 - Write: `AT_System_Send_ExternalMCU_cmd(3, 0x3A, 5, {reg, value, 0, 0, 0})`
