@@ -49,7 +49,8 @@ The release exe isn't code-signed, so Windows SmartScreen may warn you the first
 - **Open the window:** double-click the tray icon, or run `ezcap401p.exe` again.
 - **Quit:** right-click the tray icon and choose 종료 (Exit), or run `ezcap401p.exe --exit`.
 - **LED auto-off works only while the app is running.** If you quit with auto-off on, the LEDs stay off. With auto-off unchecked, the LEDs stay on in the style for the current HDMI state.
-- **Out of the box:** with no HDMI signal the LED blinks white for 2 minutes and then goes dark; when a signal arrives the LEDs show the factory style (HDMI IN blue breathing, RUN rainbow) for 5 seconds. "No signal" also covers a plugged-in cable whose source is off or not sending a picture.
+- **Out of the box:** with no HDMI signal the LED blinks white for 2 minutes and then goes dark; when a signal arrives it shows blue breathing for 5 seconds. "No signal" also covers a plugged-in cable whose source is off or not sending a picture.
+- **Which style you see depends on what the card is doing:** white blink with no signal, the HDMI IN style (factory: blue breathing) with a signal, and the RUN style (factory: rainbow) while an app such as OBS is receiving video. The app lights the LED only when the HDMI state changes, so opening OBS later doesn't light it. That is on purpose: the goal is a light that doesn't stay on.
 - **With no signal, the card always blinks white**, whatever HDMI IN and RUN styles are set. So for that state you can only turn the blink on or off.
 - Changing a setting previews it only when it belongs to the current HDMI state.
 - **Don't run the vendor tool at the same time.** If both programs talk to the card at once, their replies can get mixed up. Open the vendor tool with the button on the Device · EDID tab instead.
@@ -82,8 +83,8 @@ Everything below comes from studying how UVC Multi-Tool V3.6.9 calls the vendor 
 | Register | Meaning | Values |
 |---|---|---|
 | `0x01` | LED enable | 1 on (factory), 0 off. Not in the vendor tool; found by testing. |
-| `0x03` | HDMI IN LED | 0 off, 1 green breathing, 2 blue breathing (factory: 2) |
-| `0x04` | RUN LED | 0 off, 1 flowing, 2 rainbow, 3 blue breathing, 4 green breathing, 5 blue blinking, 6 green blinking (factory: 2) |
+| `0x03` | HDMI IN style, shown with a signal while no app is receiving video | 0 off, 1 green breathing, 2 blue breathing (factory: 2) |
+| `0x04` | RUN style, shown while an app is receiving video | 0 off, 1 flowing, 2 rainbow, 3 blue breathing, 4 green breathing, 5 blue blinking, 6 green blinking (factory: 2) |
 | `0x30` | Controller ID | 1 or 2 (2 on the card I tested) |
 
 - With no HDMI signal and `0x01` = 1, the controller blinks white no matter what `0x03` and `0x04` hold (checked with RUN 0, 2 and 5). Setting `0x01` to 0 stops the blink, and with `0x01` = 0 nothing lights up even if RUN is set to a style.

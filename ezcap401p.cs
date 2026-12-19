@@ -32,9 +32,9 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Unofficial Korean control app for the ezcap 401P capture card")]
 [assembly: AssemblyProduct("EZCAP 401P Helper")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 s0ma02 (MIT License)")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
-[assembly: AssemblyInformationalVersion("1.1.1")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
+[assembly: AssemblyInformationalVersion("1.1.2")]
 
 static class Log {
     static string path;
@@ -1056,6 +1056,7 @@ class MainForm : Form {
         ledState = L("현재 LED: -");
         Add(p, Row(Btn("지금 켜 보기", delegate { worker.ShowLedNow(); }), ledState));
         Add(p, Note("자동 꺼짐을 켜 두면 HDMI 신호가 생기거나 끊길 때마다 그 상태의 모양으로 켜 두는 시간만큼 켜졌다가 꺼져요. 끄면 지금 상태에 맞는 모양이 계속 켜져 있어요.\n" +
+            "신호가 있을 때는 평소에 HDMI IN 모양이 보이고, OBS 같은 프로그램이 영상을 받는 동안에는 RUN 모양이 보여요.\n" +
             "신호가 없을 때는 장치가 모양 설정과 상관없이 하얗게 깜빡여요. 그래서 깜빡임을 켤지 끌지만 고를 수 있어요.\n" +
             "케이블이 꽂혀 있어도 기기가 꺼져 있거나 화면을 보내지 않으면 '신호 없음'이에요.\n" +
             "지금 HDMI 상태 쪽 설정을 바꾸면 잠깐(최대 " + Worker.PreviewSeconds + "초) 켜서 보여 줘요.\n" +
