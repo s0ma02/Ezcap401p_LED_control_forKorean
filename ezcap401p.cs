@@ -7,6 +7,7 @@
 // 없으면 처음 실행할 때 제조사 툴(UVC Multi-Tool) exe 안에서 꺼내 저장해요.
 // 함수 사용법은 제조사 툴(V3.6.9)의 호출 방식을 그대로 따라 했어요.
 //   LED MCU: I2C 버스 3, 주소 0x3A (제조사 툴은 0x0D를 써서 동작하지 않음). 레지스터 0x03 = HDMI IN, 0x04 = RUN, 0x30 = MCU id.
+//            0x01 = LED 켜기(1)/끄기(0). 0이면 어떤 모양도 안 보이고, 신호 없을 때의 하얀 깜빡임도 꺼져요.
 //   라인 입력: I2C 버스 0, 주소 0x1B, 레지스터 0x0F (값이 작을수록 큼).
 //
 // 실행 인자: --tray  (창 없이 트레이로 시작)
@@ -31,9 +32,9 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Unofficial Korean control app for the ezcap 401P capture card")]
 [assembly: AssemblyProduct("EZCAP 401P Helper")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 s0ma02 (MIT License)")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.1.1.0")]
+[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyInformationalVersion("1.1.1")]
 
 static class Log {
     static string path;
@@ -283,8 +284,8 @@ static class Dev {
     }
 
     public static bool LedSet(int reg, int val) {
-        if (reg != 3 && reg != 4) throw new ArgumentException("reg");
-        if (val < 0 || val > 6) throw new ArgumentException("val");
+        if (reg != 1 && reg != 3 && reg != 4) throw new ArgumentException("reg");
+        if (val < 0 || val > (reg == 1 ? 1 : 6)) throw new ArgumentException("val");
         if (LedRead(reg) == val) return true;   // 같은 값이면 다시 쓰지 않음
         for (int i = 0; i < 3; i++) {
             int r = Sdk.sendMcu(LED_BUS, LED_ADDR, 5, new byte[] { (byte)reg, (byte)val, 0, 0, 0 });
@@ -513,20 +514,24 @@ static class Edid {
 }
 
 // ---------------------------------------------------------------- LED 설정
-// 배열 번호는 HDMI 상태예요: 0 = 신호 없음, 1 = 신호 있음
+// Sec 배열 번호는 HDMI 상태예요: 0 = 신호 없음, 1 = 신호 있음
+// 신호가 없을 때 장치는 HDMI IN/RUN 모양과 상관없이 하얗게 깜빡여요(레지스터 0x01이 1일 때).
+// 그래서 신호 없을 때는 그 깜빡임을 켤지(NoSignalBlink)만 고르고, 모양(Hdmi, Run)은 신호 있을 때 쓰여요.
 class LedConfig {
     public const int NoSignal = 0, Signal = 1;
-    public bool Auto;
-    public int[] Hdmi = new int[2], Run = new int[2], Sec = new int[2];
+    public bool Auto, NoSignalBlink;
+    public int Hdmi, Run;
+    public int[] Sec = new int[2];
 }
 
 // ---------------------------------------------------------------- 설정 파일
 class Settings {
     public const int MaxLedSeconds = 3600;
     public bool LedAuto = true;
-    // 두 상태 모두 공장 기본 모양(2, 2). 장치가 신호 없음이면 RUN을 하얗게 깜빡이고, 있으면 무지개로 보여 줘요.
-    // 신호 없을 때는 2분, 신호 있을 때는 5초 켜 둬요.
-    public int[] LedHdmi = { 2, 2 }, LedRun = { 2, 2 }, LedSec = { 120, 5 };
+    // 기본값은 공장 모양: 신호 없을 때 하얀 깜빡임 2분, 신호 있을 때 HDMI IN 파랑 숨쉬기 + RUN 무지개 5초
+    public bool LedNoSignalBlink = true;
+    public int LedHdmi = 2, LedRun = 2;
+    public int[] LedSec = { 120, 5 };
     public bool CloseToTray = true, AutoRefresh = true, TrayTipShown = false;
     public string VendorTool = "";
     string path;
@@ -534,6 +539,8 @@ class Settings {
     public static Settings Load(string dir) {
         Settings s = new Settings();
         s.path = Path.Combine(dir, "settings.ini");
+        bool hasBlink = false;
+        int oldNoSignalMode = -1;
         try {
             if (File.Exists(s.path)) foreach (string line in File.ReadAllLines(s.path, Encoding.UTF8)) {
                 int eq = line.IndexOf('=');
@@ -545,11 +552,13 @@ class Settings {
                     case "ledAuto": s.LedAuto = v == "1"; break;
                     // 예전 버전의 키(ledSeconds, ledModeHdmi, ledModeRun)는 "신호 있을 때" 설정으로 그대로 읽어요.
                     case "ledSeconds": if (isNum && n >= 1 && n <= MaxLedSeconds) s.LedSec[1] = n; break;
-                    case "ledModeHdmi": if (isNum && n >= 0 && n <= 2) s.LedHdmi[1] = n; break;
-                    case "ledModeRun": if (isNum && n >= 0 && n <= 6) s.LedRun[1] = n; break;
+                    case "ledModeHdmi": if (isNum && n >= 0 && n <= 2) s.LedHdmi = n; break;
+                    case "ledModeRun": if (isNum && n >= 0 && n <= 6) s.LedRun = n; break;
                     case "ledNoSignalSeconds": if (isNum && n >= 1 && n <= MaxLedSeconds) s.LedSec[0] = n; break;
-                    case "ledNoSignalModeHdmi": if (isNum && n >= 0 && n <= 2) s.LedHdmi[0] = n; break;
-                    case "ledNoSignalModeRun": if (isNum && n >= 0 && n <= 6) s.LedRun[0] = n; break;
+                    case "ledNoSignalBlink": s.LedNoSignalBlink = v == "1"; hasBlink = true; break;
+                    // v1.1.0의 키: 신호 없을 때 두 모양을 모두 꺼짐으로 했으면 깜빡임 끔으로 옮겨요.
+                    case "ledNoSignalModeHdmi":
+                    case "ledNoSignalModeRun": if (isNum) oldNoSignalMode = Math.Max(oldNoSignalMode, n); break;
                     case "closeToTray": s.CloseToTray = v == "1"; break;
                     case "autoRefresh": s.AutoRefresh = v == "1"; break;
                     case "trayTipShown": s.TrayTipShown = v == "1"; break;
@@ -557,6 +566,7 @@ class Settings {
                 }
             }
         } catch (Exception e) { Log.W("설정 읽기 실패: " + e.Message); }
+        if (!hasBlink && oldNoSignalMode == 0) s.LedNoSignalBlink = false;
         return s;
     }
 
@@ -565,11 +575,10 @@ class Settings {
             File.WriteAllLines(path, new string[] {
                 "ledAuto=" + (LedAuto ? 1 : 0),
                 "ledSeconds=" + LedSec[1],
-                "ledModeHdmi=" + LedHdmi[1],
-                "ledModeRun=" + LedRun[1],
+                "ledModeHdmi=" + LedHdmi,
+                "ledModeRun=" + LedRun,
                 "ledNoSignalSeconds=" + LedSec[0],
-                "ledNoSignalModeHdmi=" + LedHdmi[0],
-                "ledNoSignalModeRun=" + LedRun[0],
+                "ledNoSignalBlink=" + (LedNoSignalBlink ? 1 : 0),
                 "closeToTray=" + (CloseToTray ? 1 : 0),
                 "autoRefresh=" + (AutoRefresh ? 1 : 0),
                 "trayTipShown=" + (TrayTipShown ? 1 : 0),
@@ -579,7 +588,7 @@ class Settings {
     }
 
     public LedConfig Led() {
-        return new LedConfig { Auto = LedAuto, Hdmi = (int[])LedHdmi.Clone(), Run = (int[])LedRun.Clone(), Sec = (int[])LedSec.Clone() };
+        return new LedConfig { Auto = LedAuto, NoSignalBlink = LedNoSignalBlink, Hdmi = LedHdmi, Run = LedRun, Sec = (int[])LedSec.Clone() };
     }
 }
 
@@ -798,16 +807,22 @@ class Worker {
         }
     }
 
+    // 켜기: 모양(0x03, 0x04)을 쓰고 0x01을 켜요. 신호가 없으면 장치가 모양 대신 하얗게 깜빡여요.
+    //   신호 없을 때 깜빡임을 꺼 두었거나 신호 있을 때 두 모양이 모두 꺼짐이면 0x01을 꺼요.
+    // 끄기: 0x01부터 끄고 모양도 0으로 돌려요. 0x01이 0이면 장치는 어떤 모양도 보여 주지 않아요.
     bool LedApply(bool on, int state) {
         if (!Dev.LedOk) return false;
         LedConfig c = GetLed();
-        int a = on ? c.Hdmi[state] : 0, b = on ? c.Run[state] : 0;
-        bool ok1 = Dev.LedSet(3, a);
-        bool ok2 = Dev.LedSet(4, b);
-        bool ok = ok1 && ok2;
-        Log.W("LED " + (on ? "켜기" : "끄기") + " (HDMI IN=" + a + ", RUN=" + b + ")" + (ok ? "" : " 실패"));
+        bool sig = state == LedConfig.Signal;
+        int a = on ? c.Hdmi : 0, b = on ? c.Run : 0;
+        int en = !on ? 0 : sig ? (a != 0 || b != 0 ? 1 : 0) : (c.NoSignalBlink ? 1 : 0);
+        bool ok;
+        if (en == 1) ok = Dev.LedSet(3, a) & Dev.LedSet(4, b) & Dev.LedSet(1, 1);
+        else ok = Dev.LedSet(1, 0) & Dev.LedSet(3, a) & Dev.LedSet(4, b);
+        string what = !on ? "" : sig ? " (HDMI IN=" + a + ", RUN=" + b + ")" : " (신호 없음: 하얀 깜빡임 " + (en == 1 ? "켬" : "끔") + ")";
+        Log.W("LED " + (on ? "켜기" : "끄기") + what + (ok ? "" : " 실패"));
         if (ok) {
-            ledOn = on && (a != 0 || b != 0);
+            ledOn = en == 1;
             if (!on || !c.Auto) offAt = DateTime.MaxValue;
             bool lit = ledOn;
             DateTime t = offAt;
@@ -836,8 +851,8 @@ class MainForm : Form {
     int[] audioPending = { -1, -1, -1, -1 };
     System.Windows.Forms.Timer audioTimer, refreshTimer, ledTimer;
     ComboBox cbEdid;
-    ComboBox[] cbHdmi = new ComboBox[2], cbRun = new ComboBox[2];   // 0 = 신호 없을 때, 1 = 신호 있을 때
-    NumericUpDown[] numSec = new NumericUpDown[2];
+    ComboBox cbHdmi, cbRun, cbNoSignal;
+    NumericUpDown[] numSec = new NumericUpDown[2];   // 0 = 신호 없을 때, 1 = 신호 있을 때
     CheckBox chkLedAuto, chkTray, chkAutostart;
     Label ledState, lblName, lblSerial, lblFw, lblUsb, lblHdcp, lblEdidCur, edidMsg;
     Button btnHdcp, btnEdid;
@@ -849,12 +864,8 @@ class MainForm : Form {
     Icon appIcon;
 
     static readonly string[] HdmiModes = { "꺼짐", "초록 숨쉬기", "파랑 숨쉬기 (공장 기본)" };
-    // RUN 2번(공장 기본)은 장치가 HDMI 상태에 따라 다르게 보여 줘요: 신호 없음 = 하얀 깜빡임, 신호 있음 = 무지개
-    static string[] RunModes(int state) {
-        return new string[] { "꺼짐", "흐르는 불빛",
-            state == LedConfig.Signal ? "무지개 (공장 기본)" : "하얀 깜빡임 (공장 기본)",
-            "파랑 숨쉬기", "초록 숨쉬기", "파랑 깜빡임", "초록 깜빡임" };
-    }
+    static readonly string[] RunModes = { "꺼짐", "흐르는 불빛", "무지개 (공장 기본)", "파랑 숨쉬기", "초록 숨쉬기", "파랑 깜빡임", "초록 깜빡임" };
+    static readonly string[] NoSignalModes = { "꺼짐", "하얀 깜빡임 (공장 기본)" };
     static readonly string[] AudioNames = { "마이크", "라인 입력", "라인 출력", "HDMI 소리" };
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string RunName = "EZCAP401P_Helper";
@@ -914,6 +925,12 @@ class MainForm : Form {
     // ---------------- UI 구성
     Label L(string text) {
         return new Label { Text = text, AutoSize = true, Margin = new Padding(S(3), S(6), S(12), S(6)) };
+    }
+    Label LeftL(string text) {
+        Label l = L(text); l.Anchor = AnchorStyles.Left; return l;
+    }
+    NumericUpDown SecBox(int value) {
+        return new NumericUpDown { Minimum = 1, Maximum = Settings.MaxLedSeconds, Value = value, Width = S(80) };
     }
     Label Header(string text) {
         return new Label { Text = text, AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(S(0), S(12), S(0), S(4)) };
@@ -1006,37 +1023,42 @@ class MainForm : Form {
 
         // LED (신호 있을 때를 먼저 보여 줘요)
         p = Page(tabLed);
-        foreach (int st in new int[] { LedConfig.Signal, LedConfig.NoSignal }) {
-            Add(p, Header(st == LedConfig.Signal ? "HDMI 신호가 있을 때" : "HDMI 신호가 없을 때"));
-            g = Grid(2);
-            cbHdmi[st] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
-            cbHdmi[st].Items.AddRange(HdmiModes);
-            cbHdmi[st].SelectedIndex = cfg.LedHdmi[st];
-            cbRun[st] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
-            cbRun[st].Items.AddRange(RunModes(st));
-            cbRun[st].SelectedIndex = cfg.LedRun[st];
-            numSec[st] = new NumericUpDown { Minimum = 1, Maximum = Settings.MaxLedSeconds, Value = cfg.LedSec[st], Width = S(80) };
-            Label l1 = L("HDMI IN 표시등"); l1.Anchor = AnchorStyles.Left;
-            Label l2 = L("RUN 표시등"); l2.Anchor = AnchorStyles.Left;
-            Label l3 = L("켜 두는 시간"); l3.Anchor = AnchorStyles.Left;
-            Label l4 = L("초"); l4.Anchor = AnchorStyles.Left;
-            g.Controls.Add(l1, 0, 0); g.Controls.Add(cbHdmi[st], 1, 0);
-            g.Controls.Add(l2, 0, 1); g.Controls.Add(cbRun[st], 1, 1);
-            g.Controls.Add(l3, 0, 2); g.Controls.Add(Row(numSec[st], l4), 1, 2);
-            Add(p, g);
-            int s = st;
-            cbHdmi[st].SelectedIndexChanged += delegate { OnLedSettings(s); };
-            cbRun[st].SelectedIndexChanged += delegate { OnLedSettings(s); };
-            numSec[st].ValueChanged += delegate { OnLedSettings(s); };
-        }
+        // 두 묶음의 입력 상자가 같은 줄에 오도록 표 하나에 제목 줄까지 넣어요.
+        g = Grid(2);
+        Label h1 = Header("HDMI 신호가 있을 때"), h2 = Header("HDMI 신호가 없을 때");
+        cbHdmi = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
+        cbHdmi.Items.AddRange(HdmiModes);
+        cbHdmi.SelectedIndex = cfg.LedHdmi;
+        cbRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
+        cbRun.Items.AddRange(RunModes);
+        cbRun.SelectedIndex = cfg.LedRun;
+        cbNoSignal = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
+        cbNoSignal.Items.AddRange(NoSignalModes);
+        cbNoSignal.SelectedIndex = cfg.LedNoSignalBlink ? 1 : 0;
+        numSec[LedConfig.Signal] = SecBox(cfg.LedSec[LedConfig.Signal]);
+        numSec[LedConfig.NoSignal] = SecBox(cfg.LedSec[LedConfig.NoSignal]);
+        g.Controls.Add(h1, 0, 0); g.SetColumnSpan(h1, 2);
+        g.Controls.Add(LeftL("HDMI IN 표시등"), 0, 1); g.Controls.Add(cbHdmi, 1, 1);
+        g.Controls.Add(LeftL("RUN 표시등"), 0, 2); g.Controls.Add(cbRun, 1, 2);
+        g.Controls.Add(LeftL("켜 두는 시간"), 0, 3); g.Controls.Add(Row(numSec[LedConfig.Signal], LeftL("초")), 1, 3);
+        g.Controls.Add(h2, 0, 4); g.SetColumnSpan(h2, 2);
+        g.Controls.Add(LeftL("대기 표시"), 0, 5); g.Controls.Add(cbNoSignal, 1, 5);
+        g.Controls.Add(LeftL("켜 두는 시간"), 0, 6); g.Controls.Add(Row(numSec[LedConfig.NoSignal], LeftL("초")), 1, 6);
+        Add(p, g);
+        cbHdmi.SelectedIndexChanged += delegate { OnLedSettings(LedConfig.Signal); };
+        cbRun.SelectedIndexChanged += delegate { OnLedSettings(LedConfig.Signal); };
+        numSec[LedConfig.Signal].ValueChanged += delegate { OnLedSettings(LedConfig.Signal); };
+        cbNoSignal.SelectedIndexChanged += delegate { OnLedSettings(LedConfig.NoSignal); };
+        numSec[LedConfig.NoSignal].ValueChanged += delegate { OnLedSettings(LedConfig.NoSignal); };
         Add(p, Header("자동 꺼짐"));
         chkLedAuto = new CheckBox { Text = "HDMI 상태가 바뀔 때만 켜고, 켜 두는 시간이 지나면 끄기", AutoSize = true, Checked = cfg.LedAuto, Margin = new Padding(S(3), S(4), S(3), S(4)) };
         Add(p, chkLedAuto);
         ledState = L("현재 LED: -");
         Add(p, Row(Btn("지금 켜 보기", delegate { worker.ShowLedNow(); }), ledState));
         Add(p, Note("자동 꺼짐을 켜 두면 HDMI 신호가 생기거나 끊길 때마다 그 상태의 모양으로 켜 두는 시간만큼 켜졌다가 꺼져요. 끄면 지금 상태에 맞는 모양이 계속 켜져 있어요.\n" +
+            "신호가 없을 때는 장치가 모양 설정과 상관없이 하얗게 깜빡여요. 그래서 깜빡임을 켤지 끌지만 고를 수 있어요.\n" +
             "케이블이 꽂혀 있어도 기기가 꺼져 있거나 화면을 보내지 않으면 '신호 없음'이에요.\n" +
-            "같은 모양도 장치가 HDMI 상태에 따라 다르게 보여 줘요. 그래서 지금 HDMI 상태 쪽 설정을 바꿀 때만 잠깐(최대 " + Worker.PreviewSeconds + "초) 켜서 보여 줘요.\n" +
+            "지금 HDMI 상태 쪽 설정을 바꾸면 잠깐(최대 " + Worker.PreviewSeconds + "초) 켜서 보여 줘요.\n" +
             "LED 자동 제어는 이 프로그램이 실행 중일 때만 동작해요. 자동 꺼짐을 쓰던 중에 프로그램을 끄면 LED는 꺼진 채로 남아요."));
         chkLedAuto.CheckedChanged += delegate { OnLedSettings(Worker.ApplyCurrent); };
         UpdateLedEnabled();
@@ -1283,11 +1305,10 @@ class MainForm : Form {
     // changedState: 바꾼 설정이 속한 HDMI 상태, 자동 꺼짐 체크를 바꿨으면 Worker.ApplyCurrent
     void OnLedSettings(int changedState) {
         if (suppress) return;
-        for (int st = 0; st < 2; st++) {
-            cfg.LedHdmi[st] = Math.Max(0, cbHdmi[st].SelectedIndex);
-            cfg.LedRun[st] = Math.Max(0, cbRun[st].SelectedIndex);
-            cfg.LedSec[st] = (int)numSec[st].Value;
-        }
+        cfg.LedHdmi = Math.Max(0, cbHdmi.SelectedIndex);
+        cfg.LedRun = Math.Max(0, cbRun.SelectedIndex);
+        cfg.LedNoSignalBlink = cbNoSignal.SelectedIndex == 1;
+        for (int st = 0; st < 2; st++) cfg.LedSec[st] = (int)numSec[st].Value;
         cfg.LedAuto = chkLedAuto.Checked;
         cfg.Save();
         UpdateLedEnabled();
@@ -1295,7 +1316,9 @@ class MainForm : Form {
     }
 
     void UpdateLedEnabled() {
-        foreach (NumericUpDown n in numSec) n.Enabled = chkLedAuto.Checked;
+        // 켜 둘 것이 없으면 시간도 고를 필요가 없어요.
+        numSec[LedConfig.Signal].Enabled = chkLedAuto.Checked && (cbHdmi.SelectedIndex > 0 || cbRun.SelectedIndex > 0);
+        numSec[LedConfig.NoSignal].Enabled = chkLedAuto.Checked && cbNoSignal.SelectedIndex == 1;
     }
 
     void OnLedChanged(bool lit, DateTime offAt) {
@@ -1520,7 +1543,7 @@ static class Program {
             w("시리얼: " + Dev.Serial());
             byte[] cv = Dev.CustomerVerRaw();
             w("Customer_Ver: " + (cv == null ? "실패" : Dev.FwVersion() + Edid.Hex(cv, 0x80)));
-            w("LED MCU: " + Dev.LedOk + " reg3=" + Dev.LedRead(3) + " reg4=" + Dev.LedRead(4) + " reg30=" + Dev.LedRead(0x30));
+            w("LED MCU: " + Dev.LedOk + " reg1=" + Dev.LedRead(1) + " reg3=" + Dev.LedRead(3) + " reg4=" + Dev.LedRead(4) + " reg30=" + Dev.LedRead(0x30));
             int cable;
             int st = Dev.Signal(out cable);
             w("signal=" + st + " cable=" + cable);
