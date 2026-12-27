@@ -8,11 +8,13 @@
 // 함수 사용법은 제조사 툴(V3.6.9)의 호출 방식을 그대로 따라 했어요.
 //   LED MCU: I2C 버스 3, 주소 0x3A (제조사 툴은 0x0D를 써서 동작하지 않음). 레지스터 0x03 = HDMI IN, 0x04 = RUN, 0x30 = MCU id.
 //            0x01 = LED 켜기(1)/끄기(0). 0이면 어떤 모양도 안 보이고, 신호 없을 때의 하얀 깜빡임도 꺼져요.
+//            0x03, 0x04는 저장되지만 0x01은 PC를 껐다 켜면 1로 돌아와요. 그래서 켤 때마다 앱이 다시 꺼 줘야 해요.
 //   라인 입력: I2C 버스 0, 주소 0x1B, 레지스터 0x0F (값이 작을수록 큼).
 //
 // 실행 인자: --tray  (창 없이 트레이로 시작)
 //           --exit  (실행 중인 프로그램 종료)
 //           --probe (장치 값을 읽기만 해서 probe.txt로 저장)
+//           --updated (업데이트한 뒤 스스로 다시 켤 때 붙여요. LED를 켜지 않고 시작)
 //
 // 빌드: csc -nologo -codepage:65001 -target:winexe -platform:x86 -optimize -win32icon:app.ico -r:System.Windows.Forms.dll -r:System.Drawing.dll -out:ezcap401p.exe ezcap401p.cs
 using System;
@@ -21,10 +23,13 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -32,9 +37,9 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Unofficial Korean control app for the ezcap 401P capture card")]
 [assembly: AssemblyProduct("EZCAP 401P Helper")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 s0ma02 (MIT License)")]
-[assembly: AssemblyVersion("1.1.2.0")]
-[assembly: AssemblyFileVersion("1.1.2.0")]
-[assembly: AssemblyInformationalVersion("1.1.2")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyInformationalVersion("1.2.0")]
 
 static class Log {
     static string path;
@@ -534,6 +539,8 @@ class Settings {
     public int[] LedSec = { 120, 5 };
     public bool CloseToTray = true, AutoRefresh = true, TrayTipShown = false;
     public string VendorTool = "";
+    public bool AutoUpdate = true;
+    public string SkipVersion = "";   // 설치했다가 켜지지 않아 되돌린 버전. 자동으로는 다시 설치하지 않아요.
     string path;
 
     public static Settings Load(string dir) {
@@ -563,6 +570,8 @@ class Settings {
                     case "autoRefresh": s.AutoRefresh = v == "1"; break;
                     case "trayTipShown": s.TrayTipShown = v == "1"; break;
                     case "vendorTool": s.VendorTool = v; break;
+                    case "autoUpdate": s.AutoUpdate = v == "1"; break;
+                    case "skipVersion": s.SkipVersion = v; break;
                 }
             }
         } catch (Exception e) { Log.W("설정 읽기 실패: " + e.Message); }
@@ -583,12 +592,134 @@ class Settings {
                 "autoRefresh=" + (AutoRefresh ? 1 : 0),
                 "trayTipShown=" + (TrayTipShown ? 1 : 0),
                 "vendorTool=" + VendorTool,
+                "autoUpdate=" + (AutoUpdate ? 1 : 0),
+                "skipVersion=" + SkipVersion,
             }, Encoding.UTF8);
         } catch (Exception e) { Log.W("설정 저장 실패: " + e.Message); }
     }
 
     public LedConfig Led() {
         return new LedConfig { Auto = LedAuto, NoSignalBlink = LedNoSignalBlink, Hdmi = LedHdmi, Run = LedRun, Sec = (int[])LedSec.Clone() };
+    }
+}
+
+// ---------------------------------------------------------------- 업데이트: GitHub 릴리스 확인, 내려받기, 교체
+class UpdateInfo {
+    public Version Ver;
+    public string Url, Sha256;
+    public long Size;
+}
+
+static class Updater {
+    const string Api = "https://api.github.com/repos/s0ma02/Ezcap401p_LED_control_forKorean/releases/latest";
+    const string AssetPrefix = "https://github.com/s0ma02/Ezcap401p_LED_control_forKorean/releases/download/";
+    const string AssetName = "ezcap401p.exe";
+    const string Product = "EZCAP 401P Helper";
+    const long MaxSize = 20 * 1024 * 1024;
+
+    public static Version Current { get { return Three(typeof(Updater).Assembly.GetName().Version); } }
+    static Version Three(Version v) { return new Version(v.Major, v.Minor, Math.Max(0, v.Build)); }
+
+    static string NewPath(string exe) { return exe + ".new"; }
+    static string OldPath(string exe) { return exe + ".old"; }
+
+    static HttpWebResponse Get(string url) {
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2 (.NET 4.0에는 이름이 없어요)
+        HttpWebRequest q = (HttpWebRequest)WebRequest.Create(url);
+        q.UserAgent = "ezcap401p-helper/" + Current;
+        q.Timeout = 15000;
+        q.ReadWriteTimeout = 30000;
+        return (HttpWebResponse)q.GetResponse();
+    }
+
+    // 새 버전이 있으면 그 정보를, 이미 최신이면 null을 돌려줘요. 확인하지 못하면 예외를 던져요.
+    public static UpdateInfo Check() {
+        string json;
+        using (HttpWebResponse r = Get(Api))
+        using (StreamReader sr = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) json = sr.ReadToEnd();
+        Dictionary<string, object> rel = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+        if (rel == null) throw new Exception("릴리스 정보를 읽지 못했어요");
+        Version v;
+        if (!Version.TryParse(Str(rel, "tag_name").TrimStart('v'), out v)) throw new Exception("버전 이름을 읽지 못했어요");
+        v = Three(v);
+        if (v <= Current) return null;
+        object list;
+        object[] assets = rel.TryGetValue("assets", out list) ? list as object[] : null;
+        if (assets != null) foreach (object o in assets) {
+            Dictionary<string, object> a = o as Dictionary<string, object>;
+            if (a == null || Str(a, "name") != AssetName) continue;
+            string url = Str(a, "browser_download_url"), digest = Str(a, "digest");
+            if (!url.StartsWith(AssetPrefix, StringComparison.Ordinal)) throw new Exception("내려받을 주소가 예상과 달라요");
+            if (!digest.StartsWith("sha256:", StringComparison.Ordinal) || digest.Length != 71) throw new Exception("파일을 검사할 해시가 없어요");
+            return new UpdateInfo { Ver = v, Url = url, Sha256 = digest.Substring(7), Size = Convert.ToInt64(a["size"]) };
+        }
+        throw new Exception("릴리스에 " + AssetName + "가 없어요");
+    }
+    static string Str(Dictionary<string, object> d, string k) {
+        object o;
+        return d.TryGetValue(k, out o) && o != null ? o.ToString() : "";
+    }
+
+    // exe 옆에 .new로 내려받고 크기, SHA-256, 제품 이름, 버전을 모두 확인해요. 하나라도 다르면 지우고 예외를 던져요.
+    public static void Download(UpdateInfo u, string exe) {
+        if (u.Size <= 0 || u.Size > MaxSize) throw new Exception("파일 크기가 이상해요");
+        string tmp = NewPath(exe);
+        try {
+            using (HttpWebResponse r = Get(u.Url))
+            using (Stream src = r.GetResponseStream())
+            using (FileStream dst = File.Create(tmp)) {
+                byte[] buf = new byte[65536];
+                long total = 0;
+                int n;
+                while ((n = src.Read(buf, 0, buf.Length)) > 0) {
+                    total += n;
+                    if (total > u.Size) throw new Exception("파일 크기가 달라요");
+                    dst.Write(buf, 0, n);
+                }
+                if (total != u.Size) throw new Exception("파일을 끝까지 받지 못했어요");
+            }
+            string hash;
+            using (SHA256 sha = SHA256.Create())
+            using (FileStream f = File.OpenRead(tmp)) hash = BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "");
+            if (!hash.Equals(u.Sha256, StringComparison.OrdinalIgnoreCase)) throw new Exception("파일 해시가 달라요");
+            FileVersionInfo vi = FileVersionInfo.GetVersionInfo(tmp);
+            if (vi.ProductName != Product || new Version(vi.FileMajorPart, vi.FileMinorPart, vi.FileBuildPart) != u.Ver) throw new Exception("파일의 버전 정보가 달라요");
+        } catch {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
+    }
+
+    // 실행 중인 exe는 지울 수 없지만 이름은 바꿀 수 있어요. 지금 exe를 .old로 옮기고 .new를 그 자리에 놓아요.
+    public static void Swap(string exe) {
+        File.Delete(OldPath(exe));
+        File.Move(exe, OldPath(exe));
+        try { File.Move(NewPath(exe), exe); }
+        catch { File.Move(OldPath(exe), exe); throw; }
+    }
+
+    // 새 exe를 켜고 잠깐 지켜봐요. 켜지지 않거나 바로 오류로 끝나면 예전 exe로 되돌리고 false를 돌려줘요.
+    public static bool StartNew(string exe, string args) {
+        string why;
+        try {
+            using (Process p = Start(exe, args)) {
+                if (!p.WaitForExit(6000) || p.ExitCode == 0) return true;
+                why = "종료 코드 " + p.ExitCode;
+            }
+        } catch (Exception e) { why = e.Message; }
+        Log.W("업데이트한 프로그램이 켜지지 않아 되돌림: " + why);
+        File.Delete(exe);
+        File.Move(OldPath(exe), exe);
+        return false;
+    }
+    public static Process Start(string exe, string args) {
+        return Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
+    }
+
+    public static void CleanUp(string exe) {
+        foreach (string f in new string[] { OldPath(exe), NewPath(exe) }) {
+            try { File.Delete(f); } catch { }   // 예전 exe가 아직 끝나는 중이면 다음에 지워요
+        }
     }
 }
 
@@ -611,8 +742,10 @@ class Worker {
     LedConfig led = new LedConfig();
     public const int PreviewSeconds = 10;   // 설정을 바꿨을 때 미리 보여 주는 최대 시간
 
+    public bool QuietStart;   // 업데이트 뒤 다시 켜졌을 때: 첫 연결에서 LED를 켜지 않아요
     bool ledOn;
     DateTime offAt = DateTime.MaxValue;
+    DateTime nextLedCheck = DateTime.MinValue;
     int lastState = -1, pending = -1, pendingCount, errors, lastCable = -2, lastStable = -2;
     string lastErr;
 
@@ -790,10 +923,21 @@ class Worker {
         if (changed) {
             Log.W("HDMI " + (st == 1 ? "신호 있음" : "신호 없음") + " (cable=" + cable + ")");
             // 자동 꺼짐: 그 상태의 모양으로 정해 둔 시간만큼 켬 / 자동 꺼짐 끔: 그 상태의 모양을 계속 켜 둠
-            if (cfg.Auto) ShowLed(st, cfg.Sec[st]); else LedApply(true, st);
+            if (cfg.Auto && QuietStart) LedApply(false, st);
+            else if (cfg.Auto) ShowLed(st, cfg.Sec[st]);
+            else LedApply(true, st);
+            QuietStart = false;
         }
         if (cfg.Auto && ledOn && DateTime.Now >= offAt) {
             if (LedApply(false, st)) offAt = DateTime.MaxValue;
+        }
+        // 장치가 초기화되면 0x01이 1로 돌아와 LED가 다시 켜져요. 꺼 둔 동안 가끔 확인해서 다시 꺼요.
+        if (cfg.Auto && !ledOn && Dev.LedOk && DateTime.Now >= nextLedCheck) {
+            nextLedCheck = DateTime.Now.AddSeconds(10);
+            if (Dev.LedRead(1) == 1) {
+                Log.W("장치가 LED를 다시 켜서 끔");
+                if (!LedApply(false, st)) nextLedCheck = DateTime.Now.AddMinutes(10);
+            }
         }
     }
 
@@ -842,7 +986,7 @@ class MainForm : Form {
 
     Label status;
     TabControl tabs;
-    TabPage tabInfo, tabAudio, tabLed, tabDevice;
+    TabPage tabInfo, tabAudio, tabLed, tabDevice, tabApp;
     Label[] infoVals;
     CheckBox chkAutoRefresh;
     TrackBar[] sliders = new TrackBar[4];
@@ -853,13 +997,22 @@ class MainForm : Form {
     ComboBox cbEdid;
     ComboBox cbHdmi, cbRun, cbNoSignal;
     NumericUpDown[] numSec = new NumericUpDown[2];   // 0 = 신호 없을 때, 1 = 신호 있을 때
-    CheckBox chkLedAuto, chkTray, chkAutostart;
+    CheckBox chkLedAuto, chkTray, chkAutostart, chkUpdate;
+    Label lblUpdate;
+    Button btnUpdate;
     Label ledState, lblName, lblSerial, lblFw, lblUsb, lblHdcp, lblEdidCur, edidMsg;
     Button btnHdcp, btnEdid;
     bool ledLit;
     DateTime ledOffAt = DateTime.MaxValue;
     int hdcpMode = -1, edidCur = -1;
     bool videoPending;
+    System.Windows.Forms.Timer updateTimer;
+    DateTime nextUpdateCheck = DateTime.Now.AddSeconds(20);
+    bool updateBusy;
+    volatile bool vendorOpen;
+    UpdateInfo readyUpdate;          // 내려받아 검사까지 끝나 설치만 남은 버전
+    public UpdateInfo Installed;     // 창이 닫힌 뒤 새 exe를 켜야 하면 그 버전
+    public bool ReopenWindow;
     NotifyIcon tray;
     Icon appIcon;
 
@@ -907,11 +1060,14 @@ class MainForm : Form {
         ledTimer = new System.Windows.Forms.Timer { Interval = 500 };
         ledTimer.Tick += delegate { UpdateLedLabel(); };
         ledTimer.Start();
+        updateTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        updateTimer.Tick += delegate { AutoUpdateTick(); };
+        updateTimer.Start();
     }
 
     int S(int v) { return (int)Math.Round(v * scale); }
 
-    public void StartWorker(int delayMs) { worker.Start(delayMs); }
+    public void StartWorker(int delayMs, bool quietLed) { worker.QuietStart = quietLed; worker.Start(delayMs); }
 
     protected override void SetVisibleCore(bool value) {
         if (startHidden) {
@@ -976,7 +1132,8 @@ class MainForm : Form {
         tabAudio = new TabPage("오디오");
         tabLed = new TabPage("LED");
         tabDevice = new TabPage("장치 · EDID");
-        tabs.TabPages.AddRange(new TabPage[] { tabInfo, tabAudio, tabLed, tabDevice });
+        tabApp = new TabPage("프로그램");
+        tabs.TabPages.AddRange(new TabPage[] { tabInfo, tabAudio, tabLed, tabDevice, tabApp });
         tabs.SelectedIndexChanged += delegate { OnTabChanged(); };
 
         // 영상 정보
@@ -1060,7 +1217,7 @@ class MainForm : Form {
             "신호가 없을 때는 장치가 모양 설정과 상관없이 하얗게 깜빡여요. 그래서 깜빡임을 켤지 끌지만 고를 수 있어요.\n" +
             "케이블이 꽂혀 있어도 기기가 꺼져 있거나 화면을 보내지 않으면 '신호 없음'이에요.\n" +
             "지금 HDMI 상태 쪽 설정을 바꾸면 잠깐(최대 " + Worker.PreviewSeconds + "초) 켜서 보여 줘요.\n" +
-            "LED 자동 제어는 이 프로그램이 실행 중일 때만 동작해요. 자동 꺼짐을 쓰던 중에 프로그램을 끄면 LED는 꺼진 채로 남아요."));
+            "LED 자동 제어는 이 프로그램이 실행 중일 때만 동작해요. PC를 껐다 켜면 장치가 LED를 다시 켜니, '프로그램' 탭에서 Windows 자동 실행을 켜 두세요."));
         chkLedAuto.CheckedChanged += delegate { OnLedSettings(Worker.ApplyCurrent); };
         UpdateLedEnabled();
 
@@ -1097,13 +1254,24 @@ class MainForm : Form {
         Add(p, Row(Btn("제조사 프로그램 열기 (UVC Multi-Tool)", delegate { OpenVendorTool(); })));
         Add(p, Note("펌웨어 업데이트는 제조사 프로그램으로 해요. 여는 동안 이 프로그램은 장치를 잠시 놓아요."));
 
-        Add(p, Header("프로그램"));
+        // 프로그램
+        p = Page(tabApp);
+        Add(p, Header("실행"));
         chkTray = new CheckBox { Text = "창을 닫으면 트레이로 숨기기", AutoSize = true, Checked = cfg.CloseToTray, Margin = new Padding(S(3), S(4), S(3), S(2)) };
         chkTray.CheckedChanged += delegate { cfg.CloseToTray = chkTray.Checked; cfg.Save(); };
         chkAutostart = new CheckBox { Text = "Windows를 켤 때 트레이로 자동 실행", AutoSize = true, Checked = AutostartEnabled(), Margin = new Padding(S(3), S(2), S(3), S(4)) };
         chkAutostart.CheckedChanged += delegate { SetAutostart(chkAutostart.Checked); };
+        chkUpdate = new CheckBox { Text = "새 버전이 나오면 자동으로 업데이트", AutoSize = true, Checked = cfg.AutoUpdate, Margin = new Padding(S(3), S(2), S(3), S(4)) };
+        chkUpdate.CheckedChanged += delegate { cfg.AutoUpdate = chkUpdate.Checked; cfg.Save(); nextUpdateCheck = DateTime.Now; };
+        btnUpdate = Btn("지금 업데이트 확인", delegate { CheckUpdate(true); });
+        lblUpdate = LeftL("현재 버전 v" + Updater.Current);
         Add(p, chkTray);
         Add(p, chkAutostart);
+        Add(p, Note("PC를 껐다 켜면 장치가 LED를 다시 켜요. 자동 실행을 켜 두면 이 프로그램이 정해 둔 시간 뒤에 꺼 줘요."));
+        Add(p, Header("업데이트"));
+        Add(p, chkUpdate);
+        Add(p, Row(btnUpdate, lblUpdate));
+        Add(p, Note("GitHub 릴리스에서 새 버전을 받아요. 창이 닫혀 있고 LED가 꺼져 있을 때 설치하고, 설정은 그대로 남아요."));
 
         status = new Label { Dock = DockStyle.Top, AutoSize = false, Height = S(30), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(10), 0, S(10), 0), Text = "장치를 찾는 중…" };
         Controls.Add(tabs);
@@ -1492,6 +1660,7 @@ class MainForm : Form {
         if (MessageBox.Show(this, "제조사 프로그램을 열어요.\n\n여는 동안 이 프로그램은 장치 연결을 잠시 놓고, LED 자동 꺼짐도 멈춰요.\n제조사 프로그램을 닫으면 자동으로 다시 연결해요.",
             Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
         SetStatus(false, "제조사 프로그램을 여는 중…");
+        vendorOpen = true;   // 펌웨어 업데이트 중일 수 있으니 이 동안에는 앱을 업데이트하지 않아요
         Thread t = new Thread(delegate () {
             try {
                 worker.Pause(10000);
@@ -1504,11 +1673,81 @@ class MainForm : Form {
                 string msg = e.Message;
                 BeginInvoke(new Action(delegate { MessageBox.Show(this, "제조사 프로그램을 열지 못했어요.\n" + msg, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
             } finally {
+                vendorOpen = false;
                 worker.Resume();
             }
         });
         t.IsBackground = true;
         t.Start();
+    }
+
+    // ---------------- 업데이트
+    // 켜고 20초 뒤, 그다음부터 6시간마다 확인해요. 설치는 방해되지 않을 때(창이 숨어 있고 LED가 꺼져 있을 때)만 해요.
+    void AutoUpdateTick() {
+        if (!cfg.AutoUpdate || updateBusy || exiting) return;
+        if (readyUpdate != null) {
+            if (!Visible && !ledLit && !vendorOpen) InstallUpdate(false);
+            return;
+        }
+        if (DateTime.Now >= nextUpdateCheck) CheckUpdate(false);
+    }
+
+    void CheckUpdate(bool manual) {
+        if (updateBusy) return;
+        if (manual && vendorOpen) { lblUpdate.Text = "제조사 프로그램을 닫은 뒤 다시 눌러 주세요."; return; }
+        if (manual && readyUpdate != null) { InstallUpdate(true); return; }
+        updateBusy = true;
+        btnUpdate.Enabled = false;
+        lblUpdate.Text = "확인하는 중…";
+        string exe = Application.ExecutablePath, skip = manual ? "" : cfg.SkipVersion;
+        ThreadPool.QueueUserWorkItem(delegate {
+            UpdateInfo u = null;
+            string err = null;
+            bool skipped = false;
+            try {
+                u = Updater.Check();
+                skipped = u != null && u.Ver.ToString() == skip;
+                if (u != null && !skipped) {
+                    Log.W("새 버전 v" + u.Ver + " 내려받는 중");
+                    Updater.Download(u, exe);
+                }
+            } catch (Exception e) { err = e.Message; Log.W("업데이트 확인 실패: " + e.Message); }
+            try { BeginInvoke(new Action(delegate { OnUpdateChecked(u, skipped, err, manual); })); } catch { }
+        });
+    }
+
+    void OnUpdateChecked(UpdateInfo u, bool skipped, string err, bool manual) {
+        updateBusy = false;
+        btnUpdate.Enabled = true;
+        nextUpdateCheck = err != null ? DateTime.Now.AddMinutes(30) : DateTime.Now.AddHours(6);
+        if (err != null) { lblUpdate.Text = "업데이트를 확인하지 못했어요. (현재 v" + Updater.Current + ")"; return; }
+        if (u == null) { lblUpdate.Text = "최신 버전이에요. (v" + Updater.Current + ")"; return; }
+        if (skipped) { lblUpdate.Text = "v" + u.Ver + "은 켜지지 않아서 되돌렸어요."; return; }
+        readyUpdate = u;
+        lblUpdate.Text = "v" + u.Ver + " 설치 준비가 끝났어요. 창을 닫으면 설치해요.";
+        if (manual) InstallUpdate(true);
+    }
+
+    // exe를 바꿔 놓고 창을 닫아요. 장치와 LED를 정리한 뒤 Main에서 새 exe를 켜요.
+    void InstallUpdate(bool reopen) {
+        if (vendorOpen) { lblUpdate.Text = "제조사 프로그램을 닫으면 설치할게요."; return; }
+        UpdateInfo u = readyUpdate;
+        readyUpdate = null;
+        try { Updater.Swap(Application.ExecutablePath); } catch (Exception e) {
+            Log.W("업데이트 설치 실패: " + e.Message);
+            lblUpdate.Text = "설치하지 못했어요. 폴더에 쓸 수 있는지 확인해 주세요.";
+            nextUpdateCheck = DateTime.Now.AddHours(6);
+            return;
+        }
+        Log.W("v" + u.Ver + " 설치, 다시 켬");
+        Installed = u;
+        ReopenWindow = reopen;
+        ExitApp();
+    }
+
+    public void ShowUpdatedTip() {
+        lblUpdate.Text = "v" + Updater.Current + "로 업데이트했어요.";
+        tray.ShowBalloonTip(4000, "EZCAP 401P 도우미", "v" + Updater.Current + "로 업데이트했어요.", ToolTipIcon.Info);
     }
 
     // ---------------- 자동 실행
@@ -1612,11 +1851,12 @@ static class Program {
     static int Main(string[] args) {
         string dir = Path.GetDirectoryName(Application.ExecutablePath);
         Log.Init(dir);
-        bool tray = false, probe = false, exit = false;
+        bool tray = false, probe = false, exit = false, updated = false;
         foreach (string a in args) {
             if (a == "--tray") tray = true;
             if (a == "--probe") probe = true;
             if (a == "--exit") exit = true;
+            if (a == "--updated") updated = true;
         }
         if (exit) {   // 실행 중인 프로그램을 종료해요 (LED 정리 포함)
             EventWaitHandle ev;
@@ -1629,6 +1869,9 @@ static class Program {
             Application.SetCompatibleTextRenderingDefault(false);
         }
 
+        UpdateInfo installed = null;
+        bool reopen = false;
+        Settings cfg;
         bool first;
         using (Mutex mx = new Mutex(true, "Local\\ezcap401p_app", out first))
         using (EventWaitHandle showEv = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\ezcap401p_show"))
@@ -1639,7 +1882,7 @@ static class Program {
                 return 0;
             }
 
-            Settings cfg = Settings.Load(dir);
+            cfg = Settings.Load(dir);
             if (!VendorDll.Present(dir)) {
                 string err = EnsureDlls(dir, cfg, !probe);
                 if (err != null) {
@@ -1666,12 +1909,16 @@ static class Program {
             Log.W("시작 v" + Application.ProductVersion + (tray ? " (트레이)" : ""));
             MainForm f = new MainForm(dir, cfg, tray);
             IntPtr h = f.Handle;   // 숨긴 채 시작해도 창 핸들은 만들어 둬요
-            f.StartWorker(delay);
+            f.StartWorker(delay, updated);
+            if (updated) f.ShowUpdatedTip(); else Updater.CleanUp(Application.ExecutablePath);
+            // 업데이트로 새 프로그램을 켜는 동안 새 프로그램에 온 신호를 가로채지 않도록, 창이 닫히면 기다리기를 끝내요.
+            ManualResetEvent done = new ManualResetEvent(false);
             Thread waiter = new Thread(delegate () {
-                WaitHandle[] evs = { showEv, exitEv };
+                WaitHandle[] evs = { showEv, exitEv, done };
                 while (true) {
                     int which;
                     try { which = WaitHandle.WaitAny(evs); } catch { return; }
+                    if (which == 2) return;
                     try {
                         if (which == 0) f.BeginInvoke(new Action(f.ShowFromTray));
                         else { f.BeginInvoke(new Action(f.ExitApp)); return; }
@@ -1681,8 +1928,21 @@ static class Program {
             waiter.IsBackground = true;
             waiter.Start();
             Application.Run(f);
+            done.Set();
+            waiter.Join(2000);
             Log.W("종료");
+            installed = f.Installed;
+            reopen = f.ReopenWindow;
             GC.KeepAlive(mx);
+        }
+        // 뮤텍스를 놓은 뒤에 켜야 새 프로그램이 '이미 실행 중'으로 보지 않아요.
+        if (installed != null) {
+            string exe = Application.ExecutablePath, show = reopen ? "" : "--tray ";
+            if (!Updater.StartNew(exe, show + "--updated")) {
+                cfg.SkipVersion = installed.Ver.ToString();
+                cfg.Save();
+                Updater.Start(exe, show.Trim());
+            }
         }
         return 0;
     }

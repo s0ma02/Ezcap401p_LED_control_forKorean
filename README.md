@@ -20,9 +20,11 @@ The app does what you would normally open the vendor's UVC Multi-Tool for (signa
 | 오디오 (Audio) | Mic, line in, line out and HDMI volume. Slide a channel to 0 to mute it. |
 | LED | HDMI IN and RUN LED styles for when there is an HDMI signal, the white no-signal blink on or off, and an on-time for each state, plus **auto-off**: the LEDs light up only when the HDMI state changes, then go dark once that state's on-time runs out |
 | 장치 · EDID (Device · EDID) | Device name, serial and firmware version; HDCP on/off; EDID presets (default, 1080p at 120/144/165/240 Hz, 1440p at 120/144 Hz); a button that opens the vendor tool |
+| 프로그램 (App) | Close to tray, start with Windows, automatic updates |
 
 - Runs in the system tray. Closing the window hides it to the tray.
-- Can start with Windows, straight to the tray (a checkbox on the Device · EDID tab).
+- Can start with Windows, straight to the tray (a checkbox on the 프로그램 tab). Turn this on if you want the LEDs to stay dark after a reboot.
+- **Updates itself** from this repository's releases. You can turn this off; see [Updates](#updates).
 - **No firmware updater.** A bad flash can brick the card, so firmware updates stay with the vendor tool. The "open vendor tool" button releases the device, launches UVC Multi-Tool, and reconnects once you close it.
 
 ## Getting started
@@ -48,13 +50,25 @@ The release exe isn't code-signed, so Windows SmartScreen may warn you the first
 
 - **Open the window:** double-click the tray icon, or run `ezcap401p.exe` again.
 - **Quit:** right-click the tray icon and choose 종료 (Exit), or run `ezcap401p.exe --exit`.
-- **LED auto-off works only while the app is running.** If you quit with auto-off on, the LEDs stay off. With auto-off unchecked, the LEDs stay on in the style for the current HDMI state.
+- **LED auto-off works only while the app is running.** If you quit with auto-off on, the LEDs stay off only until the card resets: after a PC restart it turns them back on. Let the app start with Windows so it can turn them off again. With auto-off unchecked, the LEDs stay on in the style for the current HDMI state.
 - **Out of the box:** with no HDMI signal the LED blinks white for 2 minutes and then goes dark; when a signal arrives it shows blue breathing for 5 seconds. "No signal" also covers a plugged-in cable whose source is off or not sending a picture.
 - **Which style you see depends on what the card is doing:** white blink with no signal, the HDMI IN style (factory: blue breathing) with a signal, and the RUN style (factory: rainbow) while an app such as OBS is receiving video. The app lights the LED only when the HDMI state changes, so opening OBS later doesn't light it. That is on purpose: the goal is a light that doesn't stay on.
 - **With no signal, the card always blinks white**, whatever HDMI IN and RUN styles are set. So for that state you can only turn the blink on or off.
 - Changing a setting previews it only when it belongs to the current HDMI state.
 - **Don't run the vendor tool at the same time.** If both programs talk to the card at once, their replies can get mixed up. Open the vendor tool with the button on the Device · EDID tab instead.
 - Settings are saved to `settings.ini` and a log to `ezcap401p.log`, both next to the exe.
+
+### Updates
+
+The app asks GitHub for the latest release 20 seconds after it starts and every 6 hours after that. When there is a newer version, it:
+
+1. downloads `ezcap401p.exe` from this repository's release and checks its size, SHA-256 and version against the release info,
+2. waits until its window is hidden, the LEDs are dark and the vendor tool isn't open,
+3. swaps the exe and restarts in the tray. Your settings stay as they are.
+
+If the new version fails to start, the app goes back to the old one and doesn't install that version by itself again. The hash check catches damaged downloads, but the exe isn't code-signed, so updating means trusting this repository.
+
+To turn this off, uncheck "새 버전이 나오면 자동으로 업데이트" on the 프로그램 (App) tab. The app then contacts GitHub only when you press "지금 업데이트 확인" (Check for updates now). Versions before 1.2.0 have no updater, so download 1.2.0 by hand once.
 
 Command-line options:
 
@@ -93,7 +107,7 @@ Everything below comes from studying how UVC Multi-Tool V3.6.9 calls the vendor 
 
 - Read: `AT_System_Get_ExternalMCU_cmd(3, 0x3A, 1, {reg}, 1, out)`
 - Write: `AT_System_Send_ExternalMCU_cmd(3, 0x3A, 5, {reg, value, 0, 0, 0})`
-- The values survive a power cycle.
+- `0x03` and `0x04` keep their values after a power cycle. `0x01` doesn't: it read 1 again after the PC was shut down and restarted.
 
 **Audio** (slider value `v` → SDK call; 0 means muted)
 
