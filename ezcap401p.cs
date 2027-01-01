@@ -1,22 +1,3 @@
-// EZCAP 401P 도우미 (ezcap401p.exe)
-// ezcap 401P (USB VID 32ED / PID 0401) 설정 프로그램.
-// 제조사 UVC Multi-Tool의 기능(영상 정보, 오디오 음량, LED 모드, HDCP, EDID)을 한국어로 옮기고
-// LED 자동 꺼짐을 더했어요. 펌웨어 업데이트는 제조사 프로그램을 열어서 해요.
-//
-// 장치 접근은 제조사 SDK(RTICE_SDK_x86.dll + RTK_IO_x86.dll)를 그대로 써요. 두 DLL은 exe 옆에 있어야 하고,
-// 없으면 처음 실행할 때 제조사 툴(UVC Multi-Tool) exe 안에서 꺼내 저장해요.
-// 함수 사용법은 제조사 툴(V3.6.9)의 호출 방식을 그대로 따라 했어요.
-//   LED MCU: I2C 버스 3, 주소 0x3A (제조사 툴은 0x0D를 써서 동작하지 않음). 레지스터 0x03 = HDMI IN, 0x04 = RUN, 0x30 = MCU id.
-//            0x01 = LED 켜기(1)/끄기(0). 0이면 어떤 모양도 안 보이고, 신호 없을 때의 하얀 깜빡임도 꺼져요.
-//            0x03, 0x04는 저장되지만 0x01은 PC를 껐다 켜면 1로 돌아와요. 그래서 켤 때마다 앱이 다시 꺼 줘야 해요.
-//   라인 입력: I2C 버스 0, 주소 0x1B, 레지스터 0x0F (값이 작을수록 큼).
-//
-// 실행 인자: --tray  (창 없이 트레이로 시작)
-//           --exit  (실행 중인 프로그램 종료)
-//           --probe (장치 값을 읽기만 해서 probe.txt로 저장)
-//           --updated (업데이트한 뒤 스스로 다시 켤 때 붙여요. LED를 켜지 않고 시작)
-//
-// 빌드: csc -nologo -codepage:65001 -target:winexe -platform:x86 -optimize -win32icon:app.ico -r:System.Windows.Forms.dll -r:System.Drawing.dll -out:ezcap401p.exe ezcap401p.cs
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -55,7 +36,6 @@ static class Log {
     }
 }
 
-// ---------------------------------------------------------------- 제조사 SDK 바인딩
 static class Sdk {
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryW(string p);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr h, string n);
@@ -126,9 +106,6 @@ static class Sdk {
     }
 }
 
-// ---------------------------------------------------------------- 제조사 툴 exe에서 SDK DLL 꺼내기
-// UVC Multi-Tool exe는 두 DLL을 "DLL" 종류의 리소스로 품고 있어요(V3.6.9 기준 151, 153번).
-// 저장소에는 제조사 파일을 넣지 않고, 처음 실행할 때 사용자의 제조사 툴에서 꺼내 exe 옆에 저장해요.
 static class VendorDll {
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryExW(string p, IntPtr f, uint flags);
     [DllImport("kernel32")] static extern bool FreeLibrary(IntPtr h);
@@ -148,7 +125,6 @@ static class VendorDll {
         return true;
     }
 
-    // 성공하면 null, 실패하면 이유를 돌려줘요.
     public static string Extract(string vendorExe, string dir) {
         IntPtr h = LoadLibraryExW(vendorExe, IntPtr.Zero, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
         if (h == IntPtr.Zero) return "파일을 열지 못했어요 (" + Marshal.GetLastWin32Error() + ")";
@@ -184,7 +160,6 @@ static class VendorDll {
         }
     }
 
-    // PE 파일의 내보내기(export) 표에 적힌 DLL 이름
     static string PeExportName(byte[] b) {
         try {
             if (b.Length < 0x40 || b[0] != 'M' || b[1] != 'Z') return null;
@@ -239,12 +214,11 @@ class EdidEntry {
     public override string ToString() { return Label; }
 }
 
-// ---------------------------------------------------------------- 장치 함수 (작업 스레드에서만 호출)
 static class Dev {
     public const int VID = 0x32ED, PID = 0x0401;
     const byte LED_BUS = 3, LED_ADDR = 0x3A;
     const byte LINEIN_BUS = 0, LINEIN_ADDR = 0x1B, LINEIN_REG = 0x0F;
-    public static readonly int[] AudioMax = { 47, 31, 62, 103 };   // 마이크, 라인 입력, 라인 출력, HDMI
+    public static readonly int[] AudioMax = { 47, 31, 62, 103 };
     static bool opened, inited;
     public static bool LedOk;
 
@@ -280,7 +254,7 @@ static class Dev {
     static int U16(byte[] b) { return b[0] | (b[1] << 8); }
     static int Clamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-    // ---- LED
+    // 0x01은 LED 전체 켜기이고 PC를 껐다 켜면 1로 돌아와요. 신호가 없으면 0x03, 0x04와 상관없이 하얗게 깜빡여요.
     public static int LedRead(int reg) {
         byte[] w = new byte[4]; w[0] = (byte)reg;
         byte[] o = new byte[8];
@@ -291,7 +265,7 @@ static class Dev {
     public static bool LedSet(int reg, int val) {
         if (reg != 1 && reg != 3 && reg != 4) throw new ArgumentException("reg");
         if (val < 0 || val > (reg == 1 ? 1 : 6)) throw new ArgumentException("val");
-        if (LedRead(reg) == val) return true;   // 같은 값이면 다시 쓰지 않음
+        if (LedRead(reg) == val) return true;
         for (int i = 0; i < 3; i++) {
             int r = Sdk.sendMcu(LED_BUS, LED_ADDR, 5, new byte[] { (byte)reg, (byte)val, 0, 0, 0 });
             Thread.Sleep(30);
@@ -303,7 +277,6 @@ static class Dev {
         return false;
     }
 
-    // ---- HDMI 상태: 1 = 신호 안정, 0 = 신호 없음, -1 = 오류
     public static int Signal(out int cable) {
         cable = -1;
         byte[] c = new byte[8], s = new byte[8];
@@ -341,7 +314,6 @@ static class Dev {
         return v;
     }
 
-    // ---- 오디오 (제조사 툴의 슬라이더 값 그대로: 0 = 꺼짐)
     public static AudioState ReadAudio() {
         AudioState a = new AudioState();
         byte[] mx = new byte[4];
@@ -374,7 +346,6 @@ static class Dev {
         return o[0];
     }
 
-    // ch: 0 마이크, 1 라인 입력, 2 라인 출력, 3 HDMI. 실패하면 이유를, 성공하면 null을 돌려줘요.
     public static string SetAudio(int ch, int val) {
         val = Clamp(val, 0, AudioMax[ch]);
         int r;
@@ -406,14 +377,12 @@ static class Dev {
         return r == 0 ? null : "음량 설정 실패 (" + r + ")";
     }
 
-    // ---- HDCP: 0 = 꺼짐, 1 = 켜짐
     public static int HdcpMode() {
         byte[] b = new byte[8];
         return Sdk.getHdcpMode(b) == 0 ? b[0] : -1;
     }
     public static bool SetHdcp(bool on) { return Sdk.setHdcp(on ? 1 : 0) == 0; }
 
-    // ---- EDID
     public static int EdidDefault() {
         byte[] b = new byte[8];
         return Sdk.getEdidDefault(b) == 0 ? b[0] : -1;
@@ -424,7 +393,6 @@ static class Dev {
     }
     public static bool SetEdidDefault(int idx) { return Sdk.setEdidDefault(idx) == 0; }
 
-    // ---- 장치 정보
     static string Str(Sdk.FnStr f) {
         byte[] b = new byte[64];
         int len;
@@ -446,7 +414,6 @@ static class Dev {
     }
 }
 
-// ---------------------------------------------------------------- EDID 해석
 static class Edid {
     public static bool Valid(byte[] t) {
         if (t == null || t.Length < 128) return false;
@@ -486,7 +453,6 @@ static class Edid {
         return ha + "x" + va + (il ? "i" : "") + "@" + Math.Round(hz);
     }
 
-    // 블록 0과 CTA 확장 블록의 상세 타이밍 목록
     public static List<string> Timings(byte[] t) {
         List<string> list = new List<string>();
         for (int d = 54; d <= 108; d += 18) { string s = Dtd(t, d); if (s != null) list.Add(s); }
@@ -518,10 +484,6 @@ static class Edid {
     }
 }
 
-// ---------------------------------------------------------------- LED 설정
-// Sec 배열 번호는 HDMI 상태예요: 0 = 신호 없음, 1 = 신호 있음
-// 신호가 없을 때 장치는 HDMI IN/RUN 모양과 상관없이 하얗게 깜빡여요(레지스터 0x01이 1일 때).
-// 그래서 신호 없을 때는 그 깜빡임을 켤지(NoSignalBlink)만 고르고, 모양(Hdmi, Run)은 신호 있을 때 쓰여요.
 class LedConfig {
     public const int NoSignal = 0, Signal = 1;
     public bool Auto, NoSignalBlink;
@@ -529,18 +491,16 @@ class LedConfig {
     public int[] Sec = new int[2];
 }
 
-// ---------------------------------------------------------------- 설정 파일
 class Settings {
     public const int MaxLedSeconds = 3600;
     public bool LedAuto = true;
-    // 기본값은 공장 모양: 신호 없을 때 하얀 깜빡임 2분, 신호 있을 때 HDMI IN 파랑 숨쉬기 + RUN 무지개 5초
     public bool LedNoSignalBlink = true;
     public int LedHdmi = 2, LedRun = 2;
     public int[] LedSec = { 120, 5 };
     public bool CloseToTray = true, AutoRefresh = true, TrayTipShown = false;
     public string VendorTool = "";
     public bool AutoUpdate = true;
-    public string SkipVersion = "";   // 설치했다가 켜지지 않아 되돌린 버전. 자동으로는 다시 설치하지 않아요.
+    public string SkipVersion = "";
     string path;
 
     public static Settings Load(string dir) {
@@ -557,13 +517,11 @@ class Settings {
                 bool isNum = int.TryParse(v, out n);
                 switch (k) {
                     case "ledAuto": s.LedAuto = v == "1"; break;
-                    // 예전 버전의 키(ledSeconds, ledModeHdmi, ledModeRun)는 "신호 있을 때" 설정으로 그대로 읽어요.
                     case "ledSeconds": if (isNum && n >= 1 && n <= MaxLedSeconds) s.LedSec[1] = n; break;
                     case "ledModeHdmi": if (isNum && n >= 0 && n <= 2) s.LedHdmi = n; break;
                     case "ledModeRun": if (isNum && n >= 0 && n <= 6) s.LedRun = n; break;
                     case "ledNoSignalSeconds": if (isNum && n >= 1 && n <= MaxLedSeconds) s.LedSec[0] = n; break;
                     case "ledNoSignalBlink": s.LedNoSignalBlink = v == "1"; hasBlink = true; break;
-                    // v1.1.0의 키: 신호 없을 때 두 모양을 모두 꺼짐으로 했으면 깜빡임 끔으로 옮겨요.
                     case "ledNoSignalModeHdmi":
                     case "ledNoSignalModeRun": if (isNum) oldNoSignalMode = Math.Max(oldNoSignalMode, n); break;
                     case "closeToTray": s.CloseToTray = v == "1"; break;
@@ -603,7 +561,6 @@ class Settings {
     }
 }
 
-// ---------------------------------------------------------------- 업데이트: GitHub 릴리스 확인, 내려받기, 교체
 class UpdateInfo {
     public Version Ver;
     public string Url, Sha256;
@@ -624,7 +581,7 @@ static class Updater {
     static string OldPath(string exe) { return exe + ".old"; }
 
     static HttpWebResponse Get(string url) {
-        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2 (.NET 4.0에는 이름이 없어요)
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
         HttpWebRequest q = (HttpWebRequest)WebRequest.Create(url);
         q.UserAgent = "ezcap401p-helper/" + Current;
         q.Timeout = 15000;
@@ -632,7 +589,6 @@ static class Updater {
         return (HttpWebResponse)q.GetResponse();
     }
 
-    // 새 버전이 있으면 그 정보를, 이미 최신이면 null을 돌려줘요. 확인하지 못하면 예외를 던져요.
     public static UpdateInfo Check() {
         string json;
         using (HttpWebResponse r = Get(Api))
@@ -660,7 +616,6 @@ static class Updater {
         return d.TryGetValue(k, out o) && o != null ? o.ToString() : "";
     }
 
-    // exe 옆에 .new로 내려받고 크기, SHA-256, 제품 이름, 버전을 모두 확인해요. 하나라도 다르면 지우고 예외를 던져요.
     public static void Download(UpdateInfo u, string exe) {
         if (u.Size <= 0 || u.Size > MaxSize) throw new Exception("파일 크기가 이상해요");
         string tmp = NewPath(exe);
@@ -690,7 +645,6 @@ static class Updater {
         }
     }
 
-    // 실행 중인 exe는 지울 수 없지만 이름은 바꿀 수 있어요. 지금 exe를 .old로 옮기고 .new를 그 자리에 놓아요.
     public static void Swap(string exe) {
         File.Delete(OldPath(exe));
         File.Move(exe, OldPath(exe));
@@ -698,7 +652,6 @@ static class Updater {
         catch { File.Move(OldPath(exe), exe); throw; }
     }
 
-    // 새 exe를 켜고 잠깐 지켜봐요. 켜지지 않거나 바로 오류로 끝나면 예전 exe로 되돌리고 false를 돌려줘요.
     public static bool StartNew(string exe, string args) {
         string why;
         try {
@@ -718,12 +671,11 @@ static class Updater {
 
     public static void CleanUp(string exe) {
         foreach (string f in new string[] { OldPath(exe), NewPath(exe) }) {
-            try { File.Delete(f); } catch { }   // 예전 exe가 아직 끝나는 중이면 다음에 지워요
+            try { File.Delete(f); } catch { }
         }
     }
 }
 
-// ---------------------------------------------------------------- 작업 스레드: 장치 연결 유지, HDMI 감시, LED 자동 꺼짐, 요청 처리
 class Worker {
     readonly object qlock = new object();
     readonly Queue<Action> jobs = new Queue<Action>();
@@ -734,15 +686,15 @@ class Worker {
     readonly Action<Action> ui;
 
     public volatile bool Connected;
-    public Action<bool, string> ConnectionChanged;   // UI 스레드에서 호출
-    public Action<int, int> SignalChanged;           // cable, stable
-    public Action<bool, DateTime> LedChanged;        // 켜짐 여부, 꺼질 시각(없으면 MaxValue)
+    public Action<bool, string> ConnectionChanged;
+    public Action<int, int> SignalChanged;
+    public Action<bool, DateTime> LedChanged;
 
     readonly object setLock = new object();
     LedConfig led = new LedConfig();
-    public const int PreviewSeconds = 10;   // 설정을 바꿨을 때 미리 보여 주는 최대 시간
+    public const int PreviewSeconds = 10;
 
-    public bool QuietStart;   // 업데이트 뒤 다시 켜졌을 때: 첫 연결에서 LED를 켜지 않아요
+    public bool QuietStart;
     bool ledOn;
     DateTime offAt = DateTime.MaxValue;
     DateTime nextLedCheck = DateTime.MinValue;
@@ -773,7 +725,6 @@ class Worker {
         wake.Set();
     }
 
-    // 제조사 프로그램을 쓰는 동안 장치를 놓아 줘요.
     public bool Pause(int timeoutMs) {
         pausedAck.Reset();
         paused = true;
@@ -783,10 +734,6 @@ class Worker {
     public void Resume() { paused = false; wake.Set(); }
 
     public const int StoreOnly = -2, ApplyCurrent = -1;
-    // previewState: 바꾼 설정이 어느 상태 것인지(0 신호 없음, 1 신호 있음).
-    //   지금 HDMI 상태와 같을 때만 그 모양을 잠깐 보여 줘요. 장치가 같은 모양도 상태에 따라 다르게
-    //   보여 주기 때문에, 다른 상태의 모양을 지금 켜면 실제와 다르게 보여요.
-    //   ApplyCurrent: 지금 HDMI 상태에 맞게 다시 적용 / StoreOnly: 저장만
     public void SetLed(LedConfig c, int previewState) {
         lock (setLock) led = c;
         if (previewState == StoreOnly) return;
@@ -908,11 +855,11 @@ class Worker {
         }
         bool changed = false;
         if (lastState < 0) {
-            lastState = st;                 // 연결 직후 한 번 현재 상태를 보여 줌
+            lastState = st;
             changed = true;
         } else if (st != lastState) {
             if (st == pending) pendingCount++; else { pending = st; pendingCount = 1; }
-            if (pendingCount >= 2) {        // 2초보다 짧은 깜빡임은 무시
+            if (pendingCount >= 2) {
                 lastState = st; pending = -1;
                 changed = true;
             }
@@ -922,7 +869,6 @@ class Worker {
         LedConfig cfg = GetLed();
         if (changed) {
             Log.W("HDMI " + (st == 1 ? "신호 있음" : "신호 없음") + " (cable=" + cable + ")");
-            // 자동 꺼짐: 그 상태의 모양으로 정해 둔 시간만큼 켬 / 자동 꺼짐 끔: 그 상태의 모양을 계속 켜 둠
             if (cfg.Auto && QuietStart) LedApply(false, st);
             else if (cfg.Auto) ShowLed(st, cfg.Sec[st]);
             else LedApply(true, st);
@@ -931,7 +877,6 @@ class Worker {
         if (cfg.Auto && ledOn && DateTime.Now >= offAt) {
             if (LedApply(false, st)) offAt = DateTime.MaxValue;
         }
-        // 장치가 초기화되면 0x01이 1로 돌아와 LED가 다시 켜져요. 꺼 둔 동안 가끔 확인해서 다시 꺼요.
         if (cfg.Auto && !ledOn && Dev.LedOk && DateTime.Now >= nextLedCheck) {
             nextLedCheck = DateTime.Now.AddSeconds(10);
             if (Dev.LedRead(1) == 1) {
@@ -941,7 +886,6 @@ class Worker {
         }
     }
 
-    // state 상태의 모양으로 켜고 seconds초 뒤에 꺼지게 해요.
     void ShowLed(int state, int seconds) {
         if (LedApply(true, state)) {
             offAt = ledOn ? DateTime.Now.AddSeconds(seconds) : DateTime.MaxValue;
@@ -951,9 +895,6 @@ class Worker {
         }
     }
 
-    // 켜기: 모양(0x03, 0x04)을 쓰고 0x01을 켜요. 신호가 없으면 장치가 모양 대신 하얗게 깜빡여요.
-    //   신호 없을 때 깜빡임을 꺼 두었거나 신호 있을 때 두 모양이 모두 꺼짐이면 0x01을 꺼요.
-    // 끄기: 0x01부터 끄고 모양도 0으로 돌려요. 0x01이 0이면 장치는 어떤 모양도 보여 주지 않아요.
     bool LedApply(bool on, int state) {
         if (!Dev.LedOk) return false;
         LedConfig c = GetLed();
@@ -976,7 +917,6 @@ class Worker {
     }
 }
 
-// ---------------------------------------------------------------- 화면
 class MainForm : Form {
     readonly string dir;
     readonly Settings cfg;
@@ -996,7 +936,7 @@ class MainForm : Form {
     System.Windows.Forms.Timer audioTimer, refreshTimer, ledTimer;
     ComboBox cbEdid;
     ComboBox cbHdmi, cbRun, cbNoSignal;
-    NumericUpDown[] numSec = new NumericUpDown[2];   // 0 = 신호 없을 때, 1 = 신호 있을 때
+    NumericUpDown[] numSec = new NumericUpDown[2];
     CheckBox chkLedAuto, chkTray, chkAutostart, chkUpdate;
     Label lblUpdate;
     Button btnUpdate;
@@ -1010,8 +950,8 @@ class MainForm : Form {
     DateTime nextUpdateCheck = DateTime.Now.AddSeconds(20);
     bool updateBusy;
     volatile bool vendorOpen;
-    UpdateInfo readyUpdate;          // 내려받아 검사까지 끝나 설치만 남은 버전
-    public UpdateInfo Installed;     // 창이 닫힌 뒤 새 exe를 켜야 하면 그 버전
+    UpdateInfo readyUpdate;
+    public UpdateInfo Installed;
     public bool ReopenWindow;
     NotifyIcon tray;
     Icon appIcon;
@@ -1035,7 +975,7 @@ class MainForm : Form {
         Icon = appIcon;
         ClientSize = new Size(S(520), S(660));
         MinimumSize = new Size(S(460), S(480));
-        StartPosition = FormStartPosition.Manual;   // 창 핸들을 먼저 만들기 때문에 가운데 위치는 직접 계산
+        StartPosition = FormStartPosition.Manual;
         Rectangle wa = Screen.PrimaryScreen.WorkingArea;
         Location = new Point(wa.Left + Math.Max(0, (wa.Width - Width) / 2), wa.Top + Math.Max(0, (wa.Height - Height) / 2));
 
@@ -1078,7 +1018,6 @@ class MainForm : Form {
         base.SetVisibleCore(value);
     }
 
-    // ---------------- UI 구성
     Label L(string text) {
         return new Label { Text = text, AutoSize = true, Margin = new Padding(S(3), S(6), S(12), S(6)) };
     }
@@ -1100,8 +1039,6 @@ class MainForm : Form {
         t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         return t;
     }
-    // 스크롤은 바깥 Panel이 맡고, 안쪽 표는 내용 높이만큼만 커져요.
-    // (표 자체에 AutoScroll을 켜면 마지막 줄이 늘어난 높이 때문에 필요 없는 스크롤바가 남을 수 있어요)
     TableLayoutPanel Page(TabPage tp) {
         Panel scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         TableLayoutPanel t = new TableLayoutPanel { ColumnCount = 1, Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(S(10), S(4), S(10), S(10)) };
@@ -1136,7 +1073,6 @@ class MainForm : Form {
         tabs.TabPages.AddRange(new TabPage[] { tabInfo, tabAudio, tabLed, tabDevice, tabApp });
         tabs.SelectedIndexChanged += delegate { OnTabChanged(); };
 
-        // 영상 정보
         TableLayoutPanel p = Page(tabInfo);
         Add(p, Header("입력 영상"));
         string[] names = { "입력 단자", "HDMI 케이블", "영상 신호", "해상도", "주사율", "색 형식", "색 깊이", "스캔 방식", "HDR", "입력 HDCP", "오디오" };
@@ -1152,7 +1088,6 @@ class MainForm : Form {
         chkAutoRefresh.CheckedChanged += delegate { cfg.AutoRefresh = chkAutoRefresh.Checked; cfg.Save(); };
         Add(p, Row(Btn("새로고침", delegate { RequestVideo(); }), chkAutoRefresh));
 
-        // 오디오
         p = Page(tabAudio);
         Add(p, Header("음량"));
         g = Grid(3);
@@ -1178,9 +1113,7 @@ class MainForm : Form {
         audioMsg = Note("");
         Add(p, Row(Btn("장치에서 다시 읽기", delegate { RequestAudio(); }), audioMsg));
 
-        // LED (신호 있을 때를 먼저 보여 줘요)
         p = Page(tabLed);
-        // 두 묶음의 입력 상자가 같은 줄에 오도록 표 하나에 제목 줄까지 넣어요.
         g = Grid(2);
         Label h1 = Header("HDMI 신호가 있을 때"), h2 = Header("HDMI 신호가 없을 때");
         cbHdmi = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = S(200) };
@@ -1221,7 +1154,6 @@ class MainForm : Form {
         chkLedAuto.CheckedChanged += delegate { OnLedSettings(Worker.ApplyCurrent); };
         UpdateLedEnabled();
 
-        // 장치 · EDID
         p = Page(tabDevice);
         Add(p, Header("장치 정보"));
         g = Grid(2);
@@ -1254,7 +1186,6 @@ class MainForm : Form {
         Add(p, Row(Btn("제조사 프로그램 열기 (UVC Multi-Tool)", delegate { OpenVendorTool(); })));
         Add(p, Note("펌웨어 업데이트는 제조사 프로그램으로 해요. 여는 동안 이 프로그램은 장치를 잠시 놓아요."));
 
-        // 프로그램
         p = Page(tabApp);
         Add(p, Header("실행"));
         chkTray = new CheckBox { Text = "창을 닫으면 트레이로 숨기기", AutoSize = true, Checked = cfg.CloseToTray, Margin = new Padding(S(3), S(4), S(3), S(2)) };
@@ -1334,7 +1265,6 @@ class MainForm : Form {
         Close();
     }
 
-    // ---------------- 연결 / 상태
     void SetStatus(bool ok, string text) {
         status.Text = (ok ? "● " : "○ ") + text;
         status.ForeColor = ok ? Color.FromArgb(0, 128, 0) : Color.FromArgb(180, 90, 0);
@@ -1369,7 +1299,6 @@ class MainForm : Form {
         if (tabs.SelectedTab == tabInfo) RequestVideo();
     }
 
-    // ---------------- 영상 정보
     void RequestVideo() {
         if (!worker.Connected || videoPending) return;
         videoPending = true;
@@ -1422,7 +1351,6 @@ class MainForm : Form {
         return "알 수 없음 (" + c + ")";
     }
 
-    // ---------------- 오디오
     void RequestAudio() {
         if (!worker.Connected) return;
         worker.Post(delegate () {
@@ -1470,8 +1398,6 @@ class MainForm : Form {
         }
     }
 
-    // ---------------- LED
-    // changedState: 바꾼 설정이 속한 HDMI 상태, 자동 꺼짐 체크를 바꿨으면 Worker.ApplyCurrent
     void OnLedSettings(int changedState) {
         if (suppress) return;
         cfg.LedHdmi = Math.Max(0, cbHdmi.SelectedIndex);
@@ -1485,7 +1411,6 @@ class MainForm : Form {
     }
 
     void UpdateLedEnabled() {
-        // 켜 둘 것이 없으면 시간도 고를 필요가 없어요.
         numSec[LedConfig.Signal].Enabled = chkLedAuto.Checked && (cbHdmi.SelectedIndex > 0 || cbRun.SelectedIndex > 0);
         numSec[LedConfig.NoSignal].Enabled = chkLedAuto.Checked && cbNoSignal.SelectedIndex == 1;
     }
@@ -1509,7 +1434,6 @@ class MainForm : Form {
         if (ledState.Text != s) ledState.Text = s;
     }
 
-    // ---------------- 장치 정보 · HDCP · EDID
     void RequestDeviceInfo() {
         worker.Post(delegate () {
             string name = Dev.Name(), serial = Dev.Serial(), fw = Dev.FwVersion();
@@ -1532,7 +1456,6 @@ class MainForm : Form {
         });
     }
 
-    // "2422.02.02.01.250618.NKOV.EC401P001" → "2422.02.02.01 (빌드 250618)"
     static string FwText(string fw) {
         if (string.IsNullOrEmpty(fw)) return "읽기 실패";
         string[] p = fw.Split('.');
@@ -1563,7 +1486,6 @@ class MainForm : Form {
         });
     }
 
-    // 해상도별 최고 주사율을 "1080p 144Hz"처럼 보여 줘요. 0번(기본)은 여러 개를 나열해요.
     static string EdidLabel(int idx, byte[] t) {
         List<string> order = new List<string>();
         Dictionary<string, int> best = new Dictionary<string, int>();
@@ -1623,7 +1545,7 @@ class MainForm : Form {
         btnEdid.Enabled = false;
         int idx = e.Index;
         worker.Post(delegate () {
-            byte[] t = Dev.EdidTable(idx);                 // 바꾸기 전에 그 표가 정상인지 다시 확인
+            byte[] t = Dev.EdidTable(idx);
             bool ok = Edid.Valid(t) && Dev.SetEdidDefault(idx);
             Thread.Sleep(300);
             int now = Dev.EdidDefault();
@@ -1639,7 +1561,6 @@ class MainForm : Form {
         });
     }
 
-    // ---------------- 제조사 프로그램
     string FindVendorTool() {
         if (!string.IsNullOrEmpty(cfg.VendorTool) && File.Exists(cfg.VendorTool)) return cfg.VendorTool;
         try {
@@ -1660,7 +1581,7 @@ class MainForm : Form {
         if (MessageBox.Show(this, "제조사 프로그램을 열어요.\n\n여는 동안 이 프로그램은 장치 연결을 잠시 놓고, LED 자동 꺼짐도 멈춰요.\n제조사 프로그램을 닫으면 자동으로 다시 연결해요.",
             Text, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
         SetStatus(false, "제조사 프로그램을 여는 중…");
-        vendorOpen = true;   // 펌웨어 업데이트 중일 수 있으니 이 동안에는 앱을 업데이트하지 않아요
+        vendorOpen = true;   // 펌웨어를 굽는 중일 수 있어서 이 동안 앱을 업데이트하면 안 돼요
         Thread t = new Thread(delegate () {
             try {
                 worker.Pause(10000);
@@ -1681,8 +1602,6 @@ class MainForm : Form {
         t.Start();
     }
 
-    // ---------------- 업데이트
-    // 켜고 20초 뒤, 그다음부터 6시간마다 확인해요. 설치는 방해되지 않을 때(창이 숨어 있고 LED가 꺼져 있을 때)만 해요.
     void AutoUpdateTick() {
         if (!cfg.AutoUpdate || updateBusy || exiting) return;
         if (readyUpdate != null) {
@@ -1728,7 +1647,6 @@ class MainForm : Form {
         if (manual) InstallUpdate(true);
     }
 
-    // exe를 바꿔 놓고 창을 닫아요. 장치와 LED를 정리한 뒤 Main에서 새 exe를 켜요.
     void InstallUpdate(bool reopen) {
         if (vendorOpen) { lblUpdate.Text = "제조사 프로그램을 닫으면 설치할게요."; return; }
         UpdateInfo u = readyUpdate;
@@ -1750,7 +1668,6 @@ class MainForm : Form {
         tray.ShowBalloonTip(4000, "EZCAP 401P 도우미", "v" + Updater.Current + "로 업데이트했어요.", ToolTipIcon.Info);
     }
 
-    // ---------------- 자동 실행
     static bool AutostartEnabled() {
         try {
             using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null;
@@ -1819,7 +1736,6 @@ static class Program {
 
     const string AppTitle = "EZCAP 401P 도우미";
 
-    // exe 옆에 SDK DLL이 없으면 제조사 툴 exe에서 꺼내요. 성공하면 null.
     static string EnsureDlls(string dir, Settings cfg, bool interactive) {
         List<string> candidates = new List<string>();
         if (!string.IsNullOrEmpty(cfg.VendorTool)) candidates.Add(cfg.VendorTool);
@@ -1858,7 +1774,7 @@ static class Program {
             if (a == "--exit") exit = true;
             if (a == "--updated") updated = true;
         }
-        if (exit) {   // 실행 중인 프로그램을 종료해요 (LED 정리 포함)
+        if (exit) {
             EventWaitHandle ev;
             if (EventWaitHandle.TryOpenExisting("Local\\ezcap401p_exit", out ev)) { ev.Set(); ev.Dispose(); }
             return 0;
@@ -1901,17 +1817,15 @@ static class Program {
                 return 0;
             }
 
-            // 예전 LED 도우미(ezcap_led.exe watch)가 돌고 있으면 멈춰요. 둘이 동시에 장치를 쓰면 안 돼요.
             int delay = 0;
             EventWaitHandle old;
             if (EventWaitHandle.TryOpenExisting("Local\\ezcap_led_stop", out old)) { old.Set(); old.Dispose(); delay = 2500; Log.W("예전 ezcap_led 감시를 멈춤"); }
 
             Log.W("시작 v" + Application.ProductVersion + (tray ? " (트레이)" : ""));
             MainForm f = new MainForm(dir, cfg, tray);
-            IntPtr h = f.Handle;   // 숨긴 채 시작해도 창 핸들은 만들어 둬요
+            IntPtr h = f.Handle;   // 숨긴 채 시작해도 BeginInvoke가 되도록 핸들을 미리 만들어요
             f.StartWorker(delay, updated);
             if (updated) f.ShowUpdatedTip(); else Updater.CleanUp(Application.ExecutablePath);
-            // 업데이트로 새 프로그램을 켜는 동안 새 프로그램에 온 신호를 가로채지 않도록, 창이 닫히면 기다리기를 끝내요.
             ManualResetEvent done = new ManualResetEvent(false);
             Thread waiter = new Thread(delegate () {
                 WaitHandle[] evs = { showEv, exitEv, done };
